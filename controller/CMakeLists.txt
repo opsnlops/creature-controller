@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(creature-controller
-        VERSION "4.8.2"
+        VERSION "4.9.1"
         DESCRIPTION "April's Creature Workshop Controller"
         HOMEPAGE_URL https://github.com/opsnlops/creature-controller
         LANGUAGES C CXX)
@@ -399,6 +399,7 @@ add_library(creature_lib
         src/server/ServerMessage.h
         src/server/ServerMessage.cpp
         src/server/BoardSensorReportMessage.h
+        src/server/HostSensorReportMessage.h
         src/server/MotorSensorReportMessage.h
         src/server/DynamixelSensorReportMessage.h
         src/server/WatchdogWarningMessage.h
@@ -413,6 +414,12 @@ add_library(creature_lib
         src/watchdog/WatchdogThread.cpp
         src/network/MdnsRecords.cpp
         src/network/MdnsRecords.h
+
+        # Host Sensor Sources
+        src/sensors/HostSensors.cpp
+        src/sensors/HostSensors.h
+        src/sensors/HostSensorMonitor.cpp
+        src/sensors/HostSensorMonitor.h
 )
 
 target_include_directories(creature_lib PUBLIC
@@ -549,6 +556,7 @@ add_executable(creature-controller-test
         tests/io/SerialWriter_test.cpp
         tests/network/MdnsRecords_test.cpp
         tests/controller/ServoModuleHandler_test.cpp
+        tests/sensors/HostSensors_test.cpp
 )
 
 target_link_libraries(creature-controller-test
