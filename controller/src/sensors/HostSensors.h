@@ -19,6 +19,12 @@ struct HostTemperature {
     double temperatureF;
 };
 
+struct HostFan {
+    std::string name;
+    std::optional<long long> rpm;     // from the tachometer; empty if the fan has none
+    std::optional<double> pwmPercent; // drive level, 0-100
+};
+
 struct HostPowerReading {
     std::string name;
     double voltage; // volts
@@ -34,12 +40,13 @@ struct HostPowerReading {
 struct HostSensorSnapshot {
     std::vector<HostTemperature> temperatures;
     std::vector<HostPowerReading> powerReadings;
+    std::vector<HostFan> fans;
 
     // From rpi_volt; empty if the host has no undervoltage sensor
     std::optional<bool> undervoltage;
 
     [[nodiscard]] bool empty() const {
-        return temperatures.empty() && powerReadings.empty() && !undervoltage.has_value();
+        return temperatures.empty() && powerReadings.empty() && fans.empty() && !undervoltage.has_value();
     }
 };
 
@@ -53,6 +60,7 @@ struct HostSensorSnapshot {
  *
  *  - pac1954: each channel becomes a power reading named by its device-tree label
  *  - jc42, cpu_thermal, rp1_adc: temperatures named "board", "cpu" and "rp1"
+ *  - pwmfan: the fan on the Pi 5 / CM5 fan connector, named "cpu"
  *  - rpi_volt: the undervoltage alarm
  *
  * A missing root (macOS, or a host without hwmon) gives an empty snapshot.

@@ -94,6 +94,7 @@ TEST_F(HostSensorsTest, ReadsTheCm5Board) {
 
     ASSERT_TRUE(snapshot.undervoltage.has_value());
     EXPECT_FALSE(*snapshot.undervoltage);
+    EXPECT_TRUE(snapshot.fans.empty());
 }
 
 TEST_F(HostSensorsTest, ReadsAPi5WithoutTheCarrier) {
@@ -116,6 +117,53 @@ TEST_F(HostSensorsTest, ReadsAPi5WithoutTheCarrier) {
     auto payload = hostSensorSnapshotToJson(snapshot);
     EXPECT_TRUE(payload["power_reports"].is_array());
     EXPECT_TRUE(payload["power_reports"].empty());
+}
+
+TEST_F(HostSensorsTest, ReadsTheFan) {
+    write("hwmon0", "name", "cpu_thermal");
+    write("hwmon0", "temp1_input", "50000");
+    write("hwmon5", "name", "pwmfan");
+    write("hwmon5", "fan1_input", "2850");
+    write("hwmon5", "pwm1", "102");
+
+    auto snapshot = readHostSensors(root);
+    ASSERT_EQ(snapshot.fans.size(), 1u);
+    EXPECT_EQ(snapshot.fans[0].name, "cpu");
+    EXPECT_EQ(snapshot.fans[0].rpm, 2850);
+    ASSERT_TRUE(snapshot.fans[0].pwmPercent.has_value());
+    EXPECT_NEAR(*snapshot.fans[0].pwmPercent, 40.0, 0.01);
+
+    auto payload = hostSensorSnapshotToJson(snapshot);
+    ASSERT_EQ(payload["fans"].size(), 1u);
+    EXPECT_EQ(payload["fans"][0]["name"], "cpu");
+    EXPECT_EQ(payload["fans"][0]["rpm"], 2850);
+    EXPECT_NEAR(payload["fans"][0]["pwm_percent"].get<double>(), 40.0, 0.01);
+}
+
+TEST_F(HostSensorsTest, FanWithoutTachometer) {
+    // A two-wire fan has no tachometer, so only the drive level is known
+    write("hwmon0", "name", "pwmfan");
+    write("hwmon0", "pwm1", "255");
+
+    auto snapshot = readHostSensors(root);
+    ASSERT_EQ(snapshot.fans.size(), 1u);
+    EXPECT_FALSE(snapshot.fans[0].rpm.has_value());
+    EXPECT_DOUBLE_EQ(snapshot.fans[0].pwmPercent.value_or(0.0), 100.0);
+
+    auto payload = hostSensorSnapshotToJson(snapshot);
+    EXPECT_FALSE(payload["fans"][0].contains("rpm"));
+    EXPECT_TRUE(payload["fans"][0].contains("pwm_percent"));
+}
+
+TEST_F(HostSensorsTest, StoppedFanReportsZero) {
+    write("hwmon0", "name", "pwmfan");
+    write("hwmon0", "fan1_input", "0");
+    write("hwmon0", "pwm1", "0");
+
+    auto snapshot = readHostSensors(root);
+    ASSERT_EQ(snapshot.fans.size(), 1u);
+    EXPECT_EQ(snapshot.fans[0].rpm, 0);
+    EXPECT_DOUBLE_EQ(snapshot.fans[0].pwmPercent.value_or(-1.0), 0.0);
 }
 
 TEST_F(HostSensorsTest, ReadsAPi4) {
@@ -229,6 +277,8 @@ TEST_F(HostSensorsTest, JsonOmitsUndervoltageWhenUnknown) {
     auto payload = hostSensorSnapshotToJson(readHostSensors(root));
     EXPECT_FALSE(payload.contains("undervoltage"));
     EXPECT_TRUE(payload["power_reports"].empty());
+    EXPECT_TRUE(payload["fans"].is_array());
+    EXPECT_TRUE(payload["fans"].empty());
 }
 
 TEST_F(HostSensorsTest, MonitorQueuesHostSensorReport) {

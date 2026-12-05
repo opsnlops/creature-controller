@@ -33,8 +33,9 @@ bool HostSensorMonitor::reportOnce() {
     }
 
     if (!haveSensors) {
-        logger->info("reading host sensors: {} temperatures, {} power channels{}", snapshot.temperatures.size(),
-                     snapshot.powerReadings.size(), snapshot.undervoltage ? ", undervoltage alarm" : "");
+        logger->info("reading host sensors: {} temperatures, {} power channels, {} fans{}",
+                     snapshot.temperatures.size(), snapshot.powerReadings.size(), snapshot.fans.size(),
+                     snapshot.undervoltage ? ", undervoltage alarm" : "");
     }
     haveSensors = true;
     firstReading = false;

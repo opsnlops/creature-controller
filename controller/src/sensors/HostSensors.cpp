@@ -22,6 +22,13 @@ const std::map<std::string, std::string> TEMPERATURE_CHIPS = {
 constexpr const char *POWER_MONITOR_CHIP = "pac1954";
 constexpr const char *UNDERVOLTAGE_CHIP = "rpi_volt";
 
+// The kernel's pwm-fan driver, which drives the Pi 5 / CM5 fan connector
+constexpr const char *FAN_CHIP = "pwmfan";
+constexpr const char *FAN_NAME = "cpu";
+
+// hwmon pwm values run from 0 to 255
+constexpr double PWM_MAX = 255.0;
+
 // hwmon channels are numbered from 1; this is far more than any chip we read has
 constexpr int MAX_CHANNELS = 16;
 
@@ -89,6 +96,26 @@ void readPowerChannels(const fs::path &device, HostSensorSnapshot &snapshot) {
     }
 }
 
+void readFans(const fs::path &device, HostSensorSnapshot &snapshot) {
+    for (int channel = 1; channel <= MAX_CHANNELS; channel++) {
+        const auto number = std::to_string(channel);
+        auto rpm = readInteger(device / ("fan" + number + "_input"));
+        auto pwm = readInteger(device / ("pwm" + number));
+        if (!rpm && !pwm) {
+            continue;
+        }
+        auto name = readLine(device / ("fan" + number + "_label"));
+        if (!name || name->empty()) {
+            name = channel == 1 ? std::string(FAN_NAME) : std::string(FAN_NAME) + " " + number;
+        }
+        HostFan fan{*name, rpm, std::nullopt};
+        if (pwm) {
+            fan.pwmPercent = std::clamp(static_cast<double>(*pwm) / PWM_MAX * 100.0, 0.0, 100.0);
+        }
+        snapshot.fans.push_back(fan);
+    }
+}
+
 } // namespace
 
 HostSensorSnapshot readHostSensors(const fs::path &hwmonRoot) {
@@ -123,6 +150,8 @@ HostSensorSnapshot readHostSensors(const fs::path &hwmonRoot) {
             readTemperatures(device, temperatureChip->second, snapshot);
         } else if (*chip == POWER_MONITOR_CHIP) {
             readPowerChannels(device, snapshot);
+        } else if (*chip == FAN_CHIP) {
+            readFans(device, snapshot);
         } else if (*chip == UNDERVOLTAGE_CHIP) {
             if (auto alarm = readInteger(device / "in0_lcrit_alarm")) {
                 snapshot.undervoltage = snapshot.undervoltage.value_or(false) || *alarm != 0;
@@ -137,6 +166,7 @@ nlohmann::json hostSensorSnapshotToJson(const HostSensorSnapshot &snapshot) {
     nlohmann::json payload = {
         {"temperatures", nlohmann::json::array()},
         {"power_reports", nlohmann::json::array()},
+        {"fans", nlohmann::json::array()},
     };
 
     for (const auto &temperature : snapshot.temperatures) {
@@ -150,6 +180,17 @@ nlohmann::json hostSensorSnapshotToJson(const HostSensorSnapshot &snapshot) {
             {"current", reading.current},
             {"power", reading.power},
         });
+    }
+
+    for (const auto &fan : snapshot.fans) {
+        nlohmann::json entry = {{"name", fan.name}};
+        if (fan.rpm) {
+            entry["rpm"] = *fan.rpm;
+        }
+        if (fan.pwmPercent) {
+            entry["pwm_percent"] = *fan.pwmPercent;
+        }
+        payload["fans"].push_back(entry);
     }
 
     if (snapshot.undervoltage) {
