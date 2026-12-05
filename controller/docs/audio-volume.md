@@ -30,7 +30,8 @@ creature-controller --list-network-devices
 
 Controller device 0 is ALSA's `default` entry, not hardware card 0. On a Pi,
 `default` may resolve to HDMI even when playback should use an I²S or USB DAC.
-For example, Kenny's BossDAC uses `"audioDeviceName": "plughw:CARD=BossDAC,DEV=0"`.
+For example, the Creature CM5 carrier's on-board DAC uses
+`"audioDeviceName": "plughw:CARD=CreatureAnalog,DEV=0"`.
 An ALSA open error of -524 means playback is unsupported by the selected device;
 an HDMI output without a connected audio-capable sink can produce this error.
 Use the discovery output to select the intended DAC explicitly.
