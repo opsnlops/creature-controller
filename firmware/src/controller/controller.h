@@ -270,6 +270,10 @@ typedef struct {
                                   Torque is only enabled on confirmed servos —
                                   a limp servo beats one moving at the wrong
                                   speed. */
+    bool answering;          /**< True while the servo answers telemetry reads.
+                                  A servo that starts answering again after
+                                  dropping out has probably lost power, and is
+                                  re-initialized. */
 } DynamixelMotorEntry;
 
 /**

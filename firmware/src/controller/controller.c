@@ -850,12 +850,34 @@ static void dynamixel_mark_velocity_confirmed(u8 dxl_id, bool confirmed) {
         for (u8 i = 0; i < dxl_motor_count; i++) {
             if (dxl_motors[i].dxl_id == dxl_id) {
                 dxl_motors[i].velocity_confirmed = confirmed;
+                // A servo that just confirmed its settings is answering; one
+                // that didn't is treated as not answering, so the telemetry
+                // reads give it another try if it turns up.
+                dxl_motors[i].answering = confirmed;
                 break;
             }
         }
         xSemaphoreGive(dxl_motors_mutex);
     } else {
         warning("failed to take dxl_motors_mutex in dynamixel_mark_velocity_confirmed");
+    }
+}
+
+/**
+ * Record whether a servo answered the latest telemetry read. Looks the servo up
+ * by ID, as dynamixel_mark_velocity_confirmed does.
+ */
+static void dynamixel_mark_answering(u8 dxl_id, bool answering) {
+    if (xSemaphoreTake(dxl_motors_mutex, portMAX_DELAY) == pdTRUE) {
+        for (u8 i = 0; i < dxl_motor_count; i++) {
+            if (dxl_motors[i].dxl_id == dxl_id) {
+                dxl_motors[i].answering = answering;
+                break;
+            }
+        }
+        xSemaphoreGive(dxl_motors_mutex);
+    } else {
+        warning("failed to take dxl_motors_mutex in dynamixel_mark_answering");
     }
 }
 
@@ -906,6 +928,7 @@ bool configureDynamixelServo(u8 dxl_id, u32 min_pos, u32 max_pos, u32 profile_ve
         entry->profile_velocity = profile_velocity;          // Retained for re-init after a power cycle
         entry->is_configured = true;
         entry->velocity_confirmed = false; // Set below, once the servo reads it back
+        entry->answering = false;
         dxl_motor_count++;
 
         result = true;
@@ -1208,6 +1231,98 @@ static void dynamixel_reinitialize_all(void) {
 }
 
 /**
+ * Bring back a servo that has started answering again after dropping off the
+ * bus. A Dynamixel that lost power returns torque-off with its Profile Velocity
+ * at the factory default, so re-apply and confirm its settings as configuration
+ * does, then give it torque if the creature is meant to be moving. Runs on the
+ * Dynamixel task, which owns the bus.
+ */
+static void dynamixel_recover_servo(u8 dxl_id) {
+    u32 velocity = 0;
+    bool found = false;
+
+    if (xSemaphoreTake(dxl_motors_mutex, portMAX_DELAY) == pdTRUE) {
+        for (u8 i = 0; i < dxl_motor_count; i++) {
+            if (dxl_motors[i].dxl_id == dxl_id) {
+                velocity = dxl_motors[i].profile_velocity;
+                found = true;
+                break;
+            }
+        }
+        xSemaphoreGive(dxl_motors_mutex);
+    }
+
+    if (!found) {
+        return;
+    }
+
+    info("Dynamixel %u is answering again, re-applying its settings", dxl_id);
+
+    const bool confirmed = dynamixel_apply_profile_velocity(dxl_id, velocity);
+    dynamixel_mark_velocity_confirmed(dxl_id, confirmed);
+
+    // It answered the telemetry read, so it stays marked as answering even if
+    // the settings didn't take. Otherwise every read would retry this.
+    dynamixel_mark_answering(dxl_id, true);
+
+    if (!dynamixel_apply_led(dxl_id, confirmed)) {
+        warning("Dynamixel %u status light may not match its verification state", dxl_id);
+    }
+
+    // The same conditions as everywhere else torque comes on: settings
+    // confirmed, frames flowing, and no emergency stop.
+    const bool want_torque = confirmed && controller_safe_to_run && has_first_frame_been_received &&
+                             !dxl_frame_timed_out && !is_emergency_stop_active();
+
+    if (!confirmed) {
+        error("leaving Dynamixel %u torque-off: its Profile Velocity was not confirmed", dxl_id);
+    }
+
+    if (!dynamixel_apply_torque(dxl_id, want_torque)) {
+        error("Dynamixel %u recovered, but its torque %s could not be confirmed", dxl_id,
+              want_torque ? "enable" : "disable");
+    } else {
+        info("Dynamixel %u recovered, torque %s", dxl_id, want_torque ? "on" : "off");
+    }
+}
+
+/**
+ * Compare each servo's answer to a telemetry read with what it did last time.
+ * A servo that stops answering is logged; one that starts answering again is
+ * re-initialized.
+ */
+static void dynamixel_track_answering(const u8 *ids, u8 id_count, const dxl_sync_status_result_t *results,
+                                      u8 result_count) {
+    for (u8 i = 0; i < id_count; i++) {
+        bool answered = false;
+        for (u8 j = 0; j < result_count; j++) {
+            if (results[j].id == ids[i] && results[j].valid) {
+                answered = true;
+                break;
+            }
+        }
+
+        bool was_answering = answered;
+        if (xSemaphoreTake(dxl_motors_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            for (u8 k = 0; k < dxl_motor_count; k++) {
+                if (dxl_motors[k].dxl_id == ids[i]) {
+                    was_answering = dxl_motors[k].answering;
+                    break;
+                }
+            }
+            xSemaphoreGive(dxl_motors_mutex);
+        }
+
+        if (was_answering && !answered) {
+            dynamixel_mark_answering(ids[i], false);
+            warning("Dynamixel %u stopped answering", ids[i]);
+        } else if (!was_answering && answered) {
+            dynamixel_recover_servo(ids[i]);
+        }
+    }
+}
+
+/**
  * Release torque when the controller stops sending frames but stays connected,
  * and take it back when frames resume. Runs on the Dynamixel task.
  *
@@ -1354,6 +1469,7 @@ portTASK_FUNCTION(dynamixel_controller_task, pvParameters) {
                 }
 
                 dynamixel_send_sensor_report(sync_ids, count, sync_results, (res == DXL_OK) ? result_count : 0);
+                dynamixel_track_answering(sync_ids, count, sync_results, (res == DXL_OK) ? result_count : 0);
             }
 
             // Periodic tally so a stalled telemetry path is visible from here
