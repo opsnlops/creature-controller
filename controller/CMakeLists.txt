@@ -539,6 +539,7 @@ add_executable(creature-controller-test
         tests/io/handlers/StatsMessage_test.cpp
         tests/string_utils_test.cpp
         tests/io/handlers/StatsHandler_test.cpp
+        tests/io/handlers/BoardSensorHandler_test.cpp
         tests/dmx/E131Server_test.cpp
         tests/mocks/creature/MockCreature.h
         tests/creature/Input_test.cpp

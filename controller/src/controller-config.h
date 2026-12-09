@@ -62,14 +62,19 @@ using u64 = std::uint64_t;
 #define CONTROLLER_FRAME_SUMMARY_INTERVAL 3000
 
 // Firmware/protocol versions this controller can talk to. A HW3 board reports
-// version 3 (standard servos only); a HW4 board reports 4 (adds Dynamixel). A
-// single controller binary supports either, so it accepts the whole range.
+// version 3 (standard servos only); a HW4 board reports 4 (standard servos and
+// Dynamixel); a HW5 board reports 5 (Dynamixel only, powered by USB-C PD). A
+// single controller binary supports all of them, so it accepts the whole range.
 #define MIN_SUPPORTED_FIRMWARE_VERSION 3
-#define MAX_SUPPORTED_FIRMWARE_VERSION 4
+#define MAX_SUPPORTED_FIRMWARE_VERSION 5
 
 // Dynamixel servo support was introduced in firmware version 4. A configuration
 // that contains Dynamixel motors cannot run on older (HW3) firmware.
 #define DYNAMIXEL_MIN_FIRMWARE_VERSION 4
+
+// The last firmware version whose board has standard (PWM) servo outputs. HW5
+// (version 5) has none, so a configuration with standard servos can't run there.
+#define STANDARD_SERVO_MAX_FIRMWARE_VERSION 4
 
 // Stepper
 #define STEPPER_LOOP_PERIOD_IN_US 1000 // The A3967 wants 1us pluses at a min

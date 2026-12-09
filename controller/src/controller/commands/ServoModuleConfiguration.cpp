@@ -61,14 +61,29 @@ Result<bool> ServoModuleConfiguration::getServoConfigurations(const std::shared_
 Result<bool> ServoModuleConfiguration::addServoConfig(const ServoConfig &servoConfig) {
 
     // Dynamixel motors require firmware that supports them (version 4+, i.e. a
-    // HW4 board). Refuse to add one to a config bound for older firmware so we
+    // HW4 or HW5 board). Refuse to add one to a config bound for older firmware so we
     // never send a DYNAMIXEL token a HW3 board can't parse.
     if (servoConfig.getOutputLocation().type == creatures::creature::motor_type::dynamixel &&
         firmwareVersion < DYNAMIXEL_MIN_FIRMWARE_VERSION) {
         const auto errorMessage =
             fmt::format("Configuration contains a Dynamixel motor (pin {}), but the attached firmware is version {}, "
-                        "which has no Dynamixel support (requires version {}+). This creature needs HW4 hardware.",
+                        "which has no Dynamixel support (requires version {}+). This creature needs HW4 or HW5 "
+                        "hardware.",
                         servoConfig.getOutputHeader(), firmwareVersion, DYNAMIXEL_MIN_FIRMWARE_VERSION);
+        logger->error(errorMessage);
+        return Result<bool>{ControllerError(ControllerError::IncompatibleHardware, errorMessage)};
+    }
+
+    // Standard (PWM) servos need a board with PWM outputs. HW5 (version 5) is
+    // Dynamixel only, and its firmware rejects a SERVO token, so catch it here
+    // with a clearer message.
+    if (servoConfig.getOutputLocation().type == creatures::creature::motor_type::servo &&
+        firmwareVersion > STANDARD_SERVO_MAX_FIRMWARE_VERSION) {
+        const auto errorMessage =
+            fmt::format("Configuration contains a standard servo (pin {}), but the attached firmware is version {}, "
+                        "whose board has no standard servo outputs (version {} is the last that has them). This "
+                        "creature needs HW3 or HW4 hardware, or Dynamixel motors.",
+                        servoConfig.getOutputHeader(), firmwareVersion, STANDARD_SERVO_MAX_FIRMWARE_VERSION);
         logger->error(errorMessage);
         return Result<bool>{ControllerError(ControllerError::IncompatibleHardware, errorMessage)};
     }

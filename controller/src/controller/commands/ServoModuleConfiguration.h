@@ -44,7 +44,8 @@ class ServoModuleConfiguration final : public ICommand {
     std::shared_ptr<Logger> logger;
 
     // Version reported by the firmware we're configuring. Gates motor types a
-    // given firmware can't drive (e.g. Dynamixel needs version 4+).
+    // given firmware can't drive (Dynamixel needs version 4+, standard servos
+    // need version 4 or earlier).
     u32 firmwareVersion = 0;
 
     Result<bool> addServoConfig(const ServoConfig &servoConfig);
