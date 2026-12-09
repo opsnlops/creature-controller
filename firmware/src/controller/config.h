@@ -616,13 +616,20 @@
 #define VBUS_SENSOR_SLOT 3
 
 // Every shunt is a 4 mOhm part, and the PAC1954 driver's current and power
-// full scale assume exactly that. The 3V3 and logic 5 V channels aren't Kelvin
-// connected, so their copper adds resistance. These are the effective values
-// from the 2026-11-18 copper solve, in micro-ohms, one per slot; readings are
-// scaled by nominal / effective. SENSE3 and SENSE4 still need checking on the
-// bench against a meter.
+// full scale assume exactly that. The motor rail, 3V3 and logic 5 V channels
+// aren't Kelvin connected, so their copper adds resistance. Readings are scaled
+// by nominal / effective; values are in micro-ohms, one per slot.
+//
+// INTERIM, pending a step calibration. The 2026-11-18 copper solve (4006,
+// 4168, 34100, 12460) broke Kirchhoff on a real board: USB-C in read less than
+// logic 5 V plus the motor rail. These values scale the modelled copper of
+// each channel by k = 1.5 (real copper is thinner, warmer and more resistive
+// than the ideal model), which balances an idle 5 V board: USB-C in exceeds
+// logic 5 V plus the motor rail by ~1.3 mA, and logic 5 V exceeds 3V3 by
+// ~8.4 mA. A pixel on/off step (for SENSE4) and a CPU load step (for SENSE3),
+// referenced to the near-Kelvin USB-C channel, will replace them.
 #define I2C_BOARD_PAC1954_NOMINAL_SHUNT_MICRO_OHMS 4000.0f
-#define I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS {4006.0f, 4168.0f, 34100.0f, 12460.0f}
+#define I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS {4006.0f, 4250.0f, 49200.0f, 16700.0f}
 
 /*
  * USB-C PD
