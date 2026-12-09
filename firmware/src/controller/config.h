@@ -620,16 +620,31 @@
 // aren't Kelvin connected, so their copper adds resistance. Readings are scaled
 // by nominal / effective; values are in micro-ohms, one per slot.
 //
-// INTERIM, pending a step calibration. The 2026-11-18 copper solve (4006,
-// 4168, 34100, 12460) broke Kirchhoff on a real board: USB-C in read less than
-// logic 5 V plus the motor rail. These values scale the modelled copper of
-// each channel by k = 1.5 (real copper is thinner, warmer and more resistive
-// than the ideal model), which balances an idle 5 V board: USB-C in exceeds
-// logic 5 V plus the motor rail by ~1.3 mA, and logic 5 V exceeds 3V3 by
-// ~8.4 mA. A pixel on/off step (for SENSE4) and a CPU load step (for SENSE3),
-// referenced to the near-Kelvin USB-C channel, will replace them.
+// Calibrated on rev E board 1 on 2026-12-08 with pac-cal (src/pac_cal), which
+// steps one load at a time and compares the change on each channel with the
+// near-Kelvin USB-C input, so offsets cancel:
+// - Logic 5 V, pixel load: 18060 (pixel steps of 18017 and 18106).
+// - 3V3: 53000 (CPU load step), within 2% of the copper model.
+// - USB-C in and the motor rail: the copper model at the measured copper
+//   factor, k = 1.657 (4010 and 4278).
+//
+// The logic 5 V shunt isn't Kelvin connected, and its sense tap sits on the
+// copper that feeds the pixels, so pixel current crosses more copper than the
+// 3V3 regulator's input current does. The regulator's share sees the lower
+// value below; sensor.c splits the reading using the 3V3 channel.
 #define I2C_BOARD_PAC1954_NOMINAL_SHUNT_MICRO_OHMS 4000.0f
-#define I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS {4006.0f, 4250.0f, 49200.0f, 16700.0f}
+#define I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS {4010.0f, 4278.0f, 53000.0f, 18060.0f}
+#define I2C_BOARD_PAC1954_VBUS_LDO_SHUNT_MICRO_OHMS 16750.0f
+
+// Sense-voltage offset per slot, in micro-volts, subtracted before the shunt
+// correction (readings clamp at zero). Rev E board 1, 2026-12-08: about 12 uV
+// on every channel, judged from the motor rail (which carries only its LED)
+// and an inline FNB58 on the USB-C input. It wanders by about +/-7 uV over
+// minutes, so idle readings carry about +/-1.7 mA of uncertainty on USB-C in
+// and the motor rail, 0.4 mA on logic 5 V and 0.15 mA on 3V3. There is no
+// state in which a channel is known to carry no current, so it can't be
+// zeroed in the field.
+#define I2C_BOARD_PAC1954_VSENSE_OFFSET_MICRO_VOLTS {12.0f, 12.0f, 12.0f, 12.0f}
 
 /*
  * USB-C PD

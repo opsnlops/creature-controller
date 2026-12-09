@@ -44,6 +44,13 @@ double board_temperature;
 static const float board_pac1954_effective_shunt_micro_ohms[I2C_BOARD_PAC1954_SENSOR_COUNT] =
     I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS;
 #endif
+#if defined(I2C_BOARD_PAC1954_VBUS_LDO_SHUNT_MICRO_OHMS) && V3v3_SENSOR_SLOT >= VBUS_SENSOR_SLOT
+#error "the logic 5 V split needs the 3V3 slot read before the VBUS slot"
+#endif
+#ifdef I2C_BOARD_PAC1954_VSENSE_OFFSET_MICRO_VOLTS
+static const float board_pac1954_vsense_offset_micro_volts[I2C_BOARD_PAC1954_SENSOR_COUNT] =
+    I2C_BOARD_PAC1954_VSENSE_OFFSET_MICRO_VOLTS;
+#endif
 
 #if CC_HAS_USB_PD_POWER
 /**
@@ -226,6 +233,44 @@ void i2c_sensor_read_timer_callback(TimerHandle_t xTimer) {
         sensor_power_data[i].voltage = pac1954_read_voltage(I2C_BOARD_PAC1954, i);
         sensor_power_data[i].current = pac1954_read_current(I2C_BOARD_PAC1954, i);
         sensor_power_data[i].power = pac1954_read_power(I2C_BOARD_PAC1954, i);
+
+#ifdef I2C_BOARD_PAC1954_VSENSE_OFFSET_MICRO_VOLTS
+        // Remove the channel's sense-voltage offset, as the current it would
+        // show through the nominal shunt, before the shunt correction below.
+        // Readings are unipolar, so an idle channel clamps at zero.
+        const float offset_amps =
+            board_pac1954_vsense_offset_micro_volts[i] / I2C_BOARD_PAC1954_NOMINAL_SHUNT_MICRO_OHMS;
+        sensor_power_data[i].current -= offset_amps;
+        sensor_power_data[i].power -= offset_amps * sensor_power_data[i].voltage;
+        if (sensor_power_data[i].current < 0.0f) {
+            sensor_power_data[i].current = 0.0f;
+        }
+        if (sensor_power_data[i].power < 0.0f) {
+            sensor_power_data[i].power = 0.0f;
+        }
+#endif
+
+#if defined(I2C_BOARD_PAC1954_VBUS_LDO_SHUNT_MICRO_OHMS)
+        if (i == VBUS_SENSOR_SLOT) {
+            // Logic 5 V feeds both the pixels and the 3V3 regulator, and the two
+            // shares see different shunt resistances (see config.h). The sense
+            // voltage is the sum of both shares, and the 3V3 channel (already
+            // corrected) gives the regulator's share, so the rest is pixels.
+            const float nominal_amps = sensor_power_data[i].current;
+            const float sense_micro_volts = nominal_amps * I2C_BOARD_PAC1954_NOMINAL_SHUNT_MICRO_OHMS;
+            const float ldo_amps = sensor_power_data[V3v3_SENSOR_SLOT].current;
+            float pixel_amps = (sense_micro_volts - ldo_amps * I2C_BOARD_PAC1954_VBUS_LDO_SHUNT_MICRO_OHMS) /
+                               board_pac1954_effective_shunt_micro_ohms[i];
+            if (pixel_amps < 0.0f) {
+                pixel_amps = 0.0f;
+            }
+            const float corrected_amps = ldo_amps + pixel_amps;
+            sensor_power_data[i].power =
+                nominal_amps > 0.0f ? sensor_power_data[i].power * (corrected_amps / nominal_amps) : 0.0f;
+            sensor_power_data[i].current = corrected_amps;
+            continue;
+        }
+#endif
 
 #ifdef I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS
         // The driver's current and power assume the nominal shunt. Correct each
