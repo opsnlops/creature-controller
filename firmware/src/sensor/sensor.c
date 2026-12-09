@@ -40,6 +40,55 @@ sensor_power_data_t sensor_power_data[I2C_PAC1954_SENSOR_COUNT];
  */
 double board_temperature;
 
+#ifdef I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS
+static const float board_pac1954_effective_shunt_micro_ohms[I2C_BOARD_PAC1954_SENSOR_COUNT] =
+    I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS;
+#endif
+
+#if CC_HAS_USB_PD_POWER
+/**
+ * Keep an eye on the USB-C PD input, which powers everything on this board.
+ *
+ * Nothing on the PD sink reaches the RP2350, so the contract can only be read
+ * from the input voltage: about 5 V or about 12 V, set by the board's jumpers.
+ * Log it once it's known, and warn (rate limited) when the board's total draw
+ * gets close to the 3 A the contract allows. Pure arithmetic on values already
+ * read, so it's safe in the sensor callback.
+ */
+static void usb_pd_check(void) {
+    static bool contract_logged = false;
+    static bool last_contract_was_12v = false;
+    static bool current_warning_given = false;
+    static TickType_t last_current_warning = 0;
+
+    const float volts = sensor_power_data[USB_IN_SENSOR_SLOT].voltage;
+    const float amps = sensor_power_data[USB_IN_SENSOR_SLOT].current;
+
+    // The PAC1954 hasn't produced a first sample yet
+    if (volts < USB_PD_CONTRACT_MIN_VOLTAGE) {
+        return;
+    }
+
+    const bool is_12v = volts >= USB_PD_12V_CONTRACT_MIN_VOLTAGE;
+    if (!contract_logged || is_12v != last_contract_was_12v) {
+        info("USB-C PD: running on the %s contract (input reads %.2fV); the motor rail is the same voltage",
+             is_12v ? "12V" : "5V", volts);
+        contract_logged = true;
+        last_contract_was_12v = is_12v;
+    }
+
+    if (amps > USB_PD_CURRENT_WARNING_AMPS) {
+        const TickType_t now = xTaskGetTickCount();
+        if (!current_warning_given ||
+            (now - last_current_warning) >= pdMS_TO_TICKS(USB_PD_CURRENT_WARNING_INTERVAL_MS)) {
+            warning("USB-C PD: the board is drawing %.2fA, close to the 3A the contract allows", amps);
+            current_warning_given = true;
+            last_current_warning = now;
+        }
+    }
+}
+#endif
+
 /**
  * This timer is called to read the i2c-based sensors and update our global state.
  *
@@ -177,6 +226,15 @@ void i2c_sensor_read_timer_callback(TimerHandle_t xTimer) {
         sensor_power_data[i].voltage = pac1954_read_voltage(I2C_BOARD_PAC1954, i);
         sensor_power_data[i].current = pac1954_read_current(I2C_BOARD_PAC1954, i);
         sensor_power_data[i].power = pac1954_read_power(I2C_BOARD_PAC1954, i);
+
+#ifdef I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS
+        // The driver's current and power assume the nominal shunt. Correct each
+        // channel for the resistance it really sees (see config.h).
+        const float shunt_scale =
+            I2C_BOARD_PAC1954_NOMINAL_SHUNT_MICRO_OHMS / board_pac1954_effective_shunt_micro_ohms[i];
+        sensor_power_data[i].current *= shunt_scale;
+        sensor_power_data[i].power *= shunt_scale;
+#endif
     }
     //    verbose("board power data: %f %f %f %f",
     //            sensor_power_data[8].power,
@@ -192,18 +250,22 @@ void i2c_sensor_read_timer_callback(TimerHandle_t xTimer) {
 
     pac1954_refresh(I2C_BOARD_PAC1954);
 
-#if USE_POWER_HOURS && defined(CC_VER3)
+#if USE_POWER_HOURS
     // Feed the freshly-read motor-power-rail voltage to the odometer so it can
     // tally motor-powered time. This is pure arithmetic - no bus access - so
     // it is safe to do here in the sensor callback.
     eeprom_hours_motor_sample(sensor_power_data[INCOMING_MOTOR_POWER_SENSOR_SLOT].voltage);
 #endif
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Watch the motor power rail for a cut-and-restore so we can re-init the
     // Dynamixel servos when power comes back. Pure arithmetic - no bus access -
     // so it is safe to do here in the sensor callback.
     controller_motor_power_sample(sensor_power_data[INCOMING_MOTOR_POWER_SENSOR_SLOT].voltage);
+#endif
+
+#if CC_HAS_USB_PD_POWER
+    usb_pd_check();
 #endif
 
     i2c_timer_count += 1;

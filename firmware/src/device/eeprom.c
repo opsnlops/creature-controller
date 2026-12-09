@@ -44,6 +44,15 @@ void eeprom_setup_i2c() {
     gpio_pull_up(EEPROM_SDA_PIN);
     gpio_pull_up(EEPROM_SCL_PIN);
 
+#ifdef EEPROM_WP_PIN
+    // Keep the array write-protected (as its pull-up already does) except
+    // during an eeprom_write(). Set the level before the direction so the pin
+    // never drives low on the way.
+    gpio_init(EEPROM_WP_PIN);
+    gpio_put(EEPROM_WP_PIN, 1);
+    gpio_set_dir(EEPROM_WP_PIN, GPIO_OUT);
+#endif
+
     debug("I2C configured at %uHz", 100000);
 }
 
@@ -244,14 +253,43 @@ int extract_string(const u8 *data, size_t len, size_t *offset, char *buffer, siz
 
 #if USE_EEPROM
 
+#ifdef EEPROM_WP_PIN
+/**
+ * Wait for the EEPROM to finish its internal write cycle. While it is busy it
+ * doesn't acknowledge its own address, so poll with a one-byte read until it
+ * does. This runs in the timer daemon, so it busy-waits for a bounded time
+ * rather than blocking.
+ *
+ * @return true once the EEPROM answers, false if it never did
+ */
+static bool eeprom_wait_for_write_cycle(i2c_inst_t *i2c, u8 eeprom_addr) {
+    u8 scratch;
+    for (u32 waited_us = 0; waited_us < EEPROM_ACK_POLL_TIMEOUT_US; waited_us += EEPROM_ACK_POLL_INTERVAL_US) {
+        if (i2c_read_blocking(i2c, eeprom_addr, &scratch, 1, false) == 1) {
+            return true;
+        }
+        busy_wait_us_32(EEPROM_ACK_POLL_INTERVAL_US);
+    }
+    return false;
+}
+#endif
+
 /**
  * Write to the EEPROM, never letting a single page write cross a hardware
  * page boundary. The chip needs an internal write cycle (~5 ms) before it
  * accepts the next page, so we wait *between* pages - but never after the
  * last one. The odometer writes a single 16-byte slot every 15 minutes, so
  * in practice this never spans a page and never waits at all.
+ *
+ * On a board with a GPIO-driven WP pin, WP is lowered for the write and only
+ * raised again once the EEPROM has committed the last page, found by ack
+ * polling, which also replaces the fixed wait between pages.
  */
 void eeprom_write(i2c_inst_t *i2c, u8 eeprom_addr, u16 mem_addr, const u8 *data, size_t len) {
+#ifdef EEPROM_WP_PIN
+    gpio_put(EEPROM_WP_PIN, 0);
+#endif
+
     while (len > 0) {
         size_t page_remaining = EEPROM_PAGE_SIZE - (mem_addr % EEPROM_PAGE_SIZE);
         size_t write_len = len < page_remaining ? len : page_remaining;
@@ -261,16 +299,33 @@ void eeprom_write(i2c_inst_t *i2c, u8 eeprom_addr, u16 mem_addr, const u8 *data,
         buffer[1] = (u8)(mem_addr & 0xFF);
         memcpy(&buffer[2], data, write_len);
 
+#ifdef EEPROM_WP_PIN
+        if (i2c_write_blocking(i2c, eeprom_addr, buffer, write_len + 2, false) != (int)(write_len + 2)) {
+            warning("EEPROM didn't accept a %u byte write at 0x%04X", (unsigned)write_len, mem_addr);
+            break;
+        }
+        if (!eeprom_wait_for_write_cycle(i2c, eeprom_addr)) {
+            warning("EEPROM didn't finish writing 0x%04X within %uus", mem_addr, EEPROM_ACK_POLL_TIMEOUT_US);
+            break;
+        }
+#else
         i2c_write_blocking(i2c, eeprom_addr, buffer, write_len + 2, false);
+#endif
 
         data += write_len;
         mem_addr += write_len;
         len -= write_len;
 
+#ifndef EEPROM_WP_PIN
         if (len > 0) {
             vTaskDelay(pdMS_TO_TICKS(EEPROM_WRITE_CYCLE_MS));
         }
+#endif
     }
+
+#ifdef EEPROM_WP_PIN
+    gpio_put(EEPROM_WP_PIN, 1);
+#endif
 }
 
 // Baselines restored from the EEPROM at boot.

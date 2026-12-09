@@ -27,7 +27,7 @@ bool handleEmergencyStopMessage(const GenericMessage *msg) {
     // Set an emergency stop flag
     emergency_stop_active = true;
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Disable Dynamixel torque before powering off. The Dynamixel task owns the
     // bus, so this is a request rather than a direct write - it takes effect
     // within one 20ms frame. The task also refuses any torque enable once the
@@ -35,7 +35,15 @@ bool handleEmergencyStopMessage(const GenericMessage *msg) {
     dynamixel_request_torque_all(false);
 #endif
 
-#ifdef CC_VER3
+#if CC_HAS_USB_PD_POWER
+    // The motor rail comes straight from the USB-C PD contract with no switch in
+    // it, so torque off is the whole of the stop. Say so, so nobody reading the
+    // log assumes the motors are unpowered.
+    fatal("this board can't cut motor power: Dynamixel torque is off, but the motor rail stays live until USB-C "
+          "power is removed");
+#endif
+
+#if CC_HAS_SERVO_POWER_CONTROL
     // Immediately power off all motors
     if (!disable_all_motors()) {
         error("failed to disable all motors during emergency stop");

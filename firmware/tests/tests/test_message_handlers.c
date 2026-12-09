@@ -3,14 +3,18 @@
  * @brief Tests for handlePositionMessage and handleConfigMessage validation.
  *
  * These tests link the real message-handler sources and stub the controller
- * layer (see tests/mocks/controller_stubs.c). Compiled with CC_VER4=1 and
- * CC_VER3=1 so the Dynamixel branches are exercised.
+ * layer (see tests/mocks/controller_stubs.c). Built twice:
+ *
+ *   test_message_handlers      CC_VER4=1 and CC_VER3=1, PWM and Dynamixel
+ *   test_message_handlers_hw5  CC_VER5=1, Dynamixel only: PWM servo tokens
+ *                              must be refused
  */
 
 #include <string.h>
 
 #include "unity.h"
 
+#include "controller/config.h"
 #include "controller_stubs.h"
 #include "dynamixel/dynamixel_registers.h"
 #include "logging_mocks.h"
@@ -45,6 +49,7 @@ void tearDown(void) {}
 
 /* ---------------------------------------------------------------- POS happy paths */
 
+#if CC_HAS_PWM_SERVOS
 void test_position_pwm_only_dispatches_each_token(void) {
     const char *tokens[] = {"B0 1500", "B1 1750"};
     set_tokens("POS", tokens, 2);
@@ -68,6 +73,27 @@ void test_position_mixed_pwm_and_dxl_dispatches_both(void) {
     TEST_ASSERT_EQUAL_UINT8(2, controller_stub_state.last_request_dxl.dxl_id);
     TEST_ASSERT_EQUAL_UINT32(1024, controller_stub_state.last_request_dxl.position);
 }
+#else
+void test_position_dxl_only_dispatches_each_token(void) {
+    const char *tokens[] = {"D1 2048", "D2 1024"};
+    set_tokens("POS", tokens, 2);
+
+    TEST_ASSERT_TRUE(handlePositionMessage(&msg));
+    TEST_ASSERT_EQUAL_UINT32(2, controller_stub_state.last_request_dxl.call_count);
+    TEST_ASSERT_EQUAL_UINT32(1, controller_stub_state.first_frame_received_count);
+}
+
+void test_position_rejects_pwm_token_without_pwm_servos(void) {
+    const char *tokens[] = {"D1 2048", "B0 1500"};
+    set_tokens("POS", tokens, 2);
+    const u64 before = position_messages_processed;
+
+    TEST_ASSERT_FALSE(handlePositionMessage(&msg));
+    TEST_ASSERT_EQUAL_UINT32(0, controller_stub_state.last_request_servo.call_count);
+    TEST_ASSERT_EQUAL_UINT64(before, position_messages_processed);
+    TEST_ASSERT_EQUAL_UINT32(0, controller_stub_state.first_frame_received_count);
+}
+#endif
 
 void test_position_dxl_max_id_and_max_position_accepted(void) {
     const char *tokens[] = {"D253 4095"};
@@ -132,6 +158,7 @@ void test_position_rejects_dxl_position_above_max(void) {
     TEST_ASSERT_EQUAL_UINT32(0, controller_stub_state.last_request_dxl.call_count);
 }
 
+#if CC_HAS_PWM_SERVOS
 void test_position_bad_token_aborts_whole_frame(void) {
     /* First token is fine; second is bad. The valid first dispatch happens
        before we discover the bad token, but the handler must still return
@@ -155,9 +182,11 @@ void test_position_request_servo_failure_aborts_frame(void) {
     TEST_ASSERT_FALSE(handlePositionMessage(&msg));
     TEST_ASSERT_EQUAL_UINT32(1, controller_stub_state.last_request_servo.call_count);
 }
+#endif
 
 /* ---------------------------------------------------------------- CONFIG happy paths */
 
+#if CC_HAS_PWM_SERVOS
 void test_config_mixed_servo_and_dynamixel_configures_both(void) {
     const char *tokens[] = {"SERVO B0 1000 2000", "DYNAMIXEL 1 0 4095 100"};
     set_tokens("CONFIG", tokens, 2);
@@ -176,6 +205,27 @@ void test_config_mixed_servo_and_dynamixel_configures_both(void) {
     TEST_ASSERT_EQUAL_UINT32(100, controller_stub_state.last_configure_dxl.profile_velocity);
     TEST_ASSERT_EQUAL_UINT32(1, controller_stub_state.firmware_configuration_received_count);
 }
+#else
+void test_config_dynamixel_only_configures_without_touching_servo_map(void) {
+    const char *tokens[] = {"DYNAMIXEL 1 0 4095 100", "DYNAMIXEL 2 1000 3000 50"};
+    set_tokens("CONFIG", tokens, 2);
+
+    TEST_ASSERT_TRUE(handleConfigMessage(&msg));
+    TEST_ASSERT_EQUAL_UINT32(0, controller_stub_state.reset_servo_map_count);
+    TEST_ASSERT_EQUAL_UINT32(1, controller_stub_state.reset_dxl_map_count);
+    TEST_ASSERT_EQUAL_UINT32(2, controller_stub_state.last_configure_dxl.call_count);
+    TEST_ASSERT_EQUAL_UINT32(1, controller_stub_state.firmware_configuration_received_count);
+}
+
+void test_config_rejects_servo_without_pwm_servos(void) {
+    const char *tokens[] = {"DYNAMIXEL 1 0 4095 100", "SERVO B0 1000 2000"};
+    set_tokens("CONFIG", tokens, 2);
+
+    TEST_ASSERT_FALSE(handleConfigMessage(&msg));
+    TEST_ASSERT_EQUAL_UINT32(0, controller_stub_state.last_configure_servo.call_count);
+    TEST_ASSERT_EQUAL_UINT32(0, controller_stub_state.firmware_configuration_received_count);
+}
+#endif
 
 void test_config_dxl_at_max_id_accepted(void) {
     const char *tokens[] = {"DYNAMIXEL 253 100 200 50"};
@@ -231,8 +281,13 @@ void test_config_rejects_min_greater_than_max(void) {
 int main(void) {
     UNITY_BEGIN();
 
+#if CC_HAS_PWM_SERVOS
     RUN_TEST(test_position_pwm_only_dispatches_each_token);
     RUN_TEST(test_position_mixed_pwm_and_dxl_dispatches_both);
+#else
+    RUN_TEST(test_position_dxl_only_dispatches_each_token);
+    RUN_TEST(test_position_rejects_pwm_token_without_pwm_servos);
+#endif
     RUN_TEST(test_position_dxl_max_id_and_max_position_accepted);
     RUN_TEST(test_position_safety_gate_drops_silently);
     RUN_TEST(test_position_rejects_empty_value);
@@ -240,10 +295,15 @@ int main(void) {
     RUN_TEST(test_position_rejects_dxl_id_zero);
     RUN_TEST(test_position_rejects_dxl_id_above_max);
     RUN_TEST(test_position_rejects_dxl_position_above_max);
+#if CC_HAS_PWM_SERVOS
     RUN_TEST(test_position_bad_token_aborts_whole_frame);
     RUN_TEST(test_position_request_servo_failure_aborts_frame);
 
     RUN_TEST(test_config_mixed_servo_and_dynamixel_configures_both);
+#else
+    RUN_TEST(test_config_dynamixel_only_configures_without_touching_servo_map);
+    RUN_TEST(test_config_rejects_servo_without_pwm_servos);
+#endif
     RUN_TEST(test_config_dxl_at_max_id_accepted);
     RUN_TEST(test_config_rejects_dxl_id_zero);
     RUN_TEST(test_config_rejects_dxl_id_above_max);

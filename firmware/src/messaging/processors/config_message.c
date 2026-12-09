@@ -12,7 +12,7 @@
 #include "messaging/messaging.h"
 #include "util/string_utils.h"
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 #include "dynamixel/dynamixel_registers.h"
 #endif
 
@@ -36,8 +36,10 @@ bool handleConfigMessage(const GenericMessage *msg) {
     xTimerStop(controller_init_request_timer, 0);
 
     // Reset both motor maps so re-sent CONFIG messages start fresh
+#if CC_HAS_PWM_SERVOS
     resetServoMotorMap();
-#ifdef CC_VER4
+#endif
+#if CC_HAS_DYNAMIXEL
     resetDynamixelMotorMap();
 #endif
 
@@ -57,6 +59,14 @@ bool handleConfigMessage(const GenericMessage *msg) {
         }
 
         if (strcmp(motor_type, "SERVO") == 0) {
+#if !CC_HAS_PWM_SERVOS
+            // Accepting it would leave the host believing a servo is under
+            // control when nothing on this board can drive it
+            error("this board (hardware version %u) has no PWM servo outputs; rejecting SERVO in the config",
+                  CREATURE_HARDWARE_VERSION);
+            xTimerStart(controller_init_request_timer, 0);
+            return false;
+#else
             // PWM servo path
             char *output_position = strtok_r(NULL, " ", &temp_token);
             if (output_position == NULL) {
@@ -99,8 +109,9 @@ bool handleConfigMessage(const GenericMessage *msg) {
                 xTimerStart(controller_init_request_timer, 0);
                 return false;
             }
+#endif
         }
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
         else if (strcmp(motor_type, "DYNAMIXEL") == 0) {
             // Dynamixel servo path: DYNAMIXEL <dxl_id> <min_pos> <max_pos> <profile_velocity>
             char *dxl_id_str = strtok_r(NULL, " ", &temp_token);

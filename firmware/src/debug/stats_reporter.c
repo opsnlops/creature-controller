@@ -13,7 +13,7 @@
 #include "device/eeprom_hours.h"
 #include "io/message_processor.h"
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 #include "dynamixel/dynamixel_hal.h"
 #endif
 
@@ -95,7 +95,7 @@ void statsReportTimerCallback(TimerHandle_t xTimer) {
     }
 #endif
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Append Dynamixel bus metrics if available
     const dxl_metrics_t *dxl_m = controller_get_dxl_metrics();
     if (dxl_m != NULL) {

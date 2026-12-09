@@ -102,16 +102,36 @@ target_compile_definitions(test_message_handlers PRIVATE
         NO_AUTOSTUB_MESSAGING_HANDLERS=1
 )
 
+# The same handler tests built for HW5, which has Dynamixel but no PWM servos,
+# so the handlers have to refuse PWM servo tokens.
+add_executable(test_message_handlers_hw5
+        tests/test_message_handlers.c
+        mocks/controller_stubs.c
+        mocks/freertos_mocks.c
+        mocks/hardware_mocks.c
+        mocks/logging_mocks.c
+        mocks/logging_stubs.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/util/string_utils.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/messaging/processors/position_message.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/messaging/processors/config_message.c
+)
+target_link_libraries(test_message_handlers_hw5 unity)
+target_compile_definitions(test_message_handlers_hw5 PRIVATE
+        CC_VER5=1
+        NO_AUTOSTUB_MESSAGING_HANDLERS=1
+)
+
 # Add custom test target to run all tests
 add_custom_target(run_tests
         COMMAND test_string_utils
         COMMAND test_analog_filter
         COMMAND test_message_parsing
         COMMAND test_message_handlers
+        COMMAND test_message_handlers_hw5
         COMMAND test_dynamixel_protocol
         COMMAND test_dynamixel_servo
         COMMAND test_eeprom_hours
-        DEPENDS test_string_utils test_analog_filter test_message_parsing test_message_handlers test_dynamixel_protocol test_dynamixel_servo test_eeprom_hours
+        DEPENDS test_string_utils test_analog_filter test_message_parsing test_message_handlers test_message_handlers_hw5 test_dynamixel_protocol test_dynamixel_servo test_eeprom_hours
 )
 
 # Add exported symbols for mocked functions that are used by the firmware code

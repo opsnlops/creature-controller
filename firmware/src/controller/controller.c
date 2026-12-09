@@ -8,6 +8,7 @@
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 #include "hardware/watchdog.h"
+#include "pico/time.h"
 
 #include "device/power_control.h"
 #include "io/message_processor.h"
@@ -20,7 +21,7 @@
 #include "types.h"
 #include "version.h"
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 #include "dynamixel/dynamixel_hal.h"
 #include "dynamixel/dynamixel_registers.h"
 #include "dynamixel/dynamixel_servo.h"
@@ -38,6 +39,8 @@ volatile u32 watchdog_wrap_count = 0UL;
 
 // Mutex for thread-safe access to motor_map
 SemaphoreHandle_t motor_map_mutex;
+
+#if CC_HAS_PWM_SERVOS
 
 /*
  * The following map is used to map motor IDs to GPIO pins!
@@ -61,8 +64,30 @@ MotorMap motor_map[MOTOR_MAP_SIZE] = {
     {"6", SERVO_6_GPIO_PIN, (SERVO_6_GPIO_PIN >> 1u) & 7u, SERVO_6_GPIO_PIN & 1u, SERVO_6_POWER_PIN, 0, 0, 0, 0, false},
     {"7", SERVO_7_GPIO_PIN, (SERVO_7_GPIO_PIN >> 1u) & 7u, SERVO_7_GPIO_PIN & 1u, SERVO_7_POWER_PIN, 0, 0, 0, 0,
      false}};
+#else
+/*
+ * No PWM servos on this board, so no PWM-wrap ISR to feed the watchdog. A
+ * hardware repeating timer stands in for it at the same rate. Like the ISR it
+ * runs from a hardware interrupt, independent of the scheduler, and refreshes
+ * the watchdog only through watchdog_feed() and its health gate.
+ */
+static repeating_timer_t watchdog_feed_timer;
 
-#ifdef CC_VER4
+static bool watchdog_feed_timer_callback(repeating_timer_t *rt) {
+    (void)rt;
+
+    watchdog_wrap_count++;
+    if (watchdog_wrap_count >= PWM_WRAPS_PER_WATCHDOG_UPDATE) {
+        watchdog_wrap_count = 0;
+        watchdog_feed();
+    }
+
+    // Keep repeating
+    return true;
+}
+#endif
+
+#if CC_HAS_DYNAMIXEL
 // Dynamixel motor map
 DynamixelMotorEntry dxl_motors[MAX_DYNAMIXEL_SERVOS] = {0};
 u8 dxl_motor_count = 0;
@@ -120,6 +145,7 @@ volatile bool controller_safe_to_run = false;
  */
 TimerHandle_t controller_init_request_timer = NULL;
 
+#if CC_HAS_RESET_PIN
 /**
  * This timer is used to check if the controller is requesting
  * us to reset. Used to signal that the controller has restarted
@@ -130,6 +156,7 @@ TimerHandle_t controller_init_request_timer = NULL;
  * the controller has been restarted.
  */
 TimerHandle_t controller_reset_request_check_timer = NULL;
+#endif
 
 /**
  * The current state of the firmware
@@ -178,7 +205,7 @@ void controller_init() {
         return;
     }
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Initialize the Dynamixel motor map mutex
     dxl_motors_mutex = xSemaphoreCreateMutex();
     if (dxl_motors_mutex == NULL) {
@@ -201,6 +228,7 @@ void controller_init() {
 
 #endif
 
+#if CC_HAS_RESET_PIN
     // Set up the GPIO pin for monitoring for a reset signal
     gpio_set_function(CONTROLLER_RESET_PIN, GPIO_FUNC_SIO);
     gpio_set_dir(CONTROLLER_RESET_PIN, GPIO_IN);
@@ -220,7 +248,24 @@ void controller_init() {
         fatal("Failed to create controller_reset_request_check_timer");
         return;
     }
+#endif
 }
+
+#if !CC_HAS_PWM_SERVOS
+
+void controller_start() {
+    info("starting the controller");
+
+    // Nothing to drive here but the Dynamixel bus, which has its own task.
+    // Stand in for the PWM-wrap ISR as the watchdog feeder. A negative period
+    // schedules each tick from the previous one's start, not its end.
+    if (!add_repeating_timer_us(-WATCHDOG_FEED_TIMER_PERIOD_US, watchdog_feed_timer_callback, NULL,
+                                &watchdog_feed_timer)) {
+        fatal("failed to start the watchdog feed timer");
+    }
+}
+
+#else
 
 void controller_start() {
     info("starting the controller");
@@ -247,8 +292,10 @@ void controller_start() {
     irq_set_exclusive_handler(PWM_IRQ_WRAP, on_pwm_wrap_handler);
     irq_set_enabled(PWM_IRQ_WRAP, true);
 
+#if CC_HAS_RESET_PIN
     // Start the timer that checks for a request to reset from the controller
     xTimerStart(controller_reset_request_check_timer, 0);
+#endif
 }
 
 u8 getMotorMapIndex(const char *motor_id) {
@@ -381,6 +428,8 @@ void __isr on_pwm_wrap_handler() {
     }
 }
 
+#endif // CC_HAS_PWM_SERVOS
+
 void send_init_request(TimerHandle_t xTimer) {
 
     // Avoid unused parameter warning
@@ -388,14 +437,16 @@ void send_init_request(TimerHandle_t xTimer) {
 
     char message[USB_SERIAL_OUTGOING_MESSAGE_MAX_LENGTH] = {0};
 
-    // Report our hardware version (3 = standard servos only, 4 = adds Dynamixel)
-    // so the host can configure us for what this board can actually drive.
+    // Report our hardware version (3 = standard servos only, 4 = adds Dynamixel,
+    // 5 = Dynamixel only) so the host can configure us for what this board can
+    // actually drive.
     snprintf(message, USB_SERIAL_OUTGOING_MESSAGE_MAX_LENGTH, "INIT\t%u", CREATURE_HARDWARE_VERSION);
 
     send_to_controller(message);
     debug("sent init request");
 }
 
+#if CC_HAS_PWM_SERVOS
 u32 pwm_set_freq_duty(const u32 slice_num, const u32 chan, const u32 frequency, const int d) {
     const u32 clock = 125000000;
     u32 divider16 = clock / frequency / 4096 + (clock % (frequency * 4096) != 0);
@@ -407,6 +458,7 @@ u32 pwm_set_freq_duty(const u32 slice_num, const u32 chan, const u32 frequency, 
     pwm_set_chan_level(slice_num, chan, wrap * d / 100);
     return wrap;
 }
+#endif
 
 /**
  * Called from a timer in usb.c when the CDC is connected
@@ -431,7 +483,7 @@ void controller_disconnected() {
     info("controller disconnected, stopping");
     controller_safe_to_run = false;
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     dynamixel_request_torque_all(false);
 #endif
 
@@ -462,10 +514,10 @@ void first_frame_received(const bool yesOrNo) {
     if (yesOrNo) {
         info("We've received our first frame from the controller!");
 
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
         enable_all_motors();
 #endif
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL && CC_HAS_SERVO_POWER_CONTROL
         // Powering the PWM motor rails just above can sag the supply the
         // Dynamixels share hard enough to reboot them — wiping the settings we
         // verified moments ago (Profile Velocity back to factory default,
@@ -475,18 +527,24 @@ void first_frame_received(const bool yesOrNo) {
         // write-confirm retries absorb their boot time) and ends by enabling
         // torque itself now that the first frame is here.
         dxl_reinit_requested = true;
+#elif CC_HAS_DYNAMIXEL
+        // Nothing is switched on here, so the settings verified at CONFIG are
+        // still good. Just ask the Dynamixel task for torque; it enables only
+        // the servos whose settings it confirmed, and never during an E-stop.
+        dynamixel_request_torque_all(true);
 #endif
     } else {
         info("We haven't received our first frame from the controller yet");
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
         disable_all_motors();
 #endif
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
         dynamixel_request_torque_all(false);
 #endif
     }
 }
 
+#if CC_HAS_RESET_PIN
 void controller_reset_request_check_timer_callback(TimerHandle_t xTimer) {
     if (gpio_get(CONTROLLER_RESET_PIN)) {
         info("Controller reset request received");
@@ -504,7 +562,9 @@ void controller_reset_request_check_timer_callback(TimerHandle_t xTimer) {
         debug("started asking the computer for our configuration");
     }
 }
+#endif
 
+#if CC_HAS_PWM_SERVOS
 /**
  * @brief Check if a motor is configured by the computer
  *
@@ -582,8 +642,9 @@ void resetServoMotorMap(void) {
         warning("failed to take motor_map_mutex in resetServoMotorMap");
     }
 }
+#endif // CC_HAS_PWM_SERVOS
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 
 // Whether the incoming motor power rail is currently up. Starts true so a board
 // that boots with the motors already powered does not see a spurious "restored"

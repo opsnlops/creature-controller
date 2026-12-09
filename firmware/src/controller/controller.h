@@ -249,7 +249,7 @@ bool are_all_motors_configured(void);
  */
 void resetServoMotorMap(void);
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 
 #include "dynamixel/dynamixel_hal.h"
 #include "dynamixel/dynamixel_servo.h"
