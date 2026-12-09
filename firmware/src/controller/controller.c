@@ -32,6 +32,7 @@
 
 // Stats
 extern volatile u64 number_of_pwm_wraps;
+extern volatile u64 position_messages_processed;
 
 // Counter of how many times we've the PWM counter roll over since the last
 // watchdog update
@@ -171,6 +172,14 @@ enum FirmwareState controller_firmware_state = idle;
  * This is set in the position handler
  */
 volatile bool has_first_frame_been_received = false;
+
+#if CC_HAS_DYNAMIXEL
+// Set when the Dynamixel task released torque because frames stopped arriving
+// (DXL_FRAME_TIMEOUT_MS); cleared when frames resume, or when a disconnect or a
+// new configuration starts over. Owned by the Dynamixel task, apart from those
+// resets.
+static volatile bool dxl_frame_timed_out = false;
+#endif
 
 void controller_init() {
     info("init-ing the controller");
@@ -485,6 +494,7 @@ void controller_disconnected() {
 
 #if CC_HAS_DYNAMIXEL
     dynamixel_request_torque_all(false);
+    dxl_frame_timed_out = false;
 #endif
 
     // Back to idle we go!
@@ -692,6 +702,7 @@ void resetDynamixelMotorMap(void) {
     // Any torque request still queued refers to a configuration that is about to
     // cease to exist, so drop it rather than let it be applied to the new map.
     dxl_torque_request = DXL_TORQUE_REQUEST_NONE;
+    dxl_frame_timed_out = false;
 
     // Let go of the servos before we forget they exist. Once the map is cleared
     // there is no list of IDs left to command, so anything still holding torque
@@ -1188,7 +1199,52 @@ static void dynamixel_reinitialize_all(void) {
         return;
     }
 
+    if (dxl_frame_timed_out) {
+        info("not enabling Dynamixel torque after power restore: frames from the controller have stopped");
+        return;
+    }
+
     dynamixel_set_torque_all(true);
+}
+
+/**
+ * Release torque when the controller stops sending frames but stays connected,
+ * and take it back when frames resume. Runs on the Dynamixel task.
+ *
+ * Any POS frame counts, including ones dropped as not yet safe to run: what
+ * matters is whether the controller is still alive.
+ *
+ * @param now the current tick count
+ */
+static void dynamixel_check_frame_timeout(TickType_t now) {
+    static u64 last_frame_count = 0;
+    static TickType_t last_frame_tick = 0;
+
+    const u64 frame_count = position_messages_processed;
+
+    if (frame_count != last_frame_count) {
+        last_frame_count = frame_count;
+        last_frame_tick = now;
+
+        if (dxl_frame_timed_out) {
+            dxl_frame_timed_out = false;
+
+            if (is_emergency_stop_active()) {
+                error("frames resumed, but not enabling Dynamixel torque: emergency stop is active");
+            } else {
+                info("frames from the controller resumed, enabling Dynamixel torque");
+                dynamixel_set_torque_all(true);
+            }
+        }
+        return;
+    }
+
+    if (!dxl_frame_timed_out && has_first_frame_been_received &&
+        (TickType_t)(now - last_frame_tick) >= pdMS_TO_TICKS(DXL_FRAME_TIMEOUT_MS)) {
+        dxl_frame_timed_out = true;
+        warning("no frames from the controller for %u ms, releasing Dynamixel torque", DXL_FRAME_TIMEOUT_MS);
+        dynamixel_set_torque_all(false);
+    }
 }
 
 portTASK_FUNCTION(dynamixel_controller_task, pvParameters) {
@@ -1266,6 +1322,8 @@ portTASK_FUNCTION(dynamixel_controller_task, pvParameters) {
                 dxl_reinit_requested = false;
                 dynamixel_reinitialize_all();
             }
+
+            dynamixel_check_frame_timeout(wake_time);
 
             // Build position array under mutex
             if (xSemaphoreTake(dxl_motors_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {

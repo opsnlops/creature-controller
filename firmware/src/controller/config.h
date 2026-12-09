@@ -300,6 +300,12 @@
 // controller knows the servos are still offline (50 frames = 1s at 50Hz).
 #define DXL_SENSOR_REPORT_OFFLINE_INTERVAL_FRAMES 50
 
+// Release Dynamixel torque when no POS frame has arrived for this long while
+// the controller is still connected, as when it hangs with the port open. A
+// disconnect already releases torque. Torque comes back with the next frame.
+// The controller streams at 50 Hz, so this is 100 missed frames.
+#define DXL_FRAME_TIMEOUT_MS 2000
+
 // Longest a single DSENSE servo token can be, used to stop building the message
 // before the buffer runs out: "\tD255 999.9 -32768 65535 -2147483648 0"
 #define DXL_SENSOR_REPORT_TOKEN_MAX 45
