@@ -101,6 +101,13 @@ void StatsHandler::handle(std::shared_ptr<Logger> logger, const std::vector<std:
             statsMessage.boardTemperature = stringToDouble(value);
         }
 
+        // Lifetime power-hours odometer
+        else if (name == STATS_UPTIME_HOURS) {
+            statsMessage.uptimeHours = stringToU64(value);
+        } else if (name == STATS_MOTOR_HOURS) {
+            statsMessage.motorHours = stringToU64(value);
+        }
+
         // Dynamixel bus metrics
         else if (name == STATS_DXL_TX) {
             statsMessage.dxlTxPackets = stringToU64(value);
