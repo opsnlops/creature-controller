@@ -399,3 +399,30 @@ foreach(V IN LISTS HARDWARE_VERSIONS)
     )
 
 endforeach()
+
+# HW5 PAC1954 step calibration (pac-cal). A bare SDK program with USB stdio
+# and no FreeRTOS: it only steps the pixels and the CPU load and reads the
+# PAC1954.
+if ("5" IN_LIST HARDWARE_VERSIONS)
+    set(PAC_CAL_TARGET "pac-cal-${PICO_PLATFORM}-hw5")
+    add_executable(${PAC_CAL_TARGET}
+            src/pac_cal/main.c
+            src/pac_cal/pac_cal_config.h
+    )
+    target_compile_definitions(${PAC_CAL_TARGET} PRIVATE CC_VER5=1)
+    target_include_directories(${PAC_CAL_TARGET} PRIVATE
+            src/
+            generated/
+            ${CMAKE_BINARY_DIR}/generated/
+    )
+    pico_generate_pio_header(${PAC_CAL_TARGET} ${CMAKE_CURRENT_LIST_DIR}/src/device/ws2812.pio OUTPUT_DIR ${CMAKE_CURRENT_LIST_DIR}/generated)
+    target_link_libraries(${PAC_CAL_TARGET}
+            pico_stdlib
+            pico_multicore
+            hardware_i2c
+            hardware_pio
+    )
+    pico_enable_stdio_usb(${PAC_CAL_TARGET} 1)
+    pico_enable_stdio_uart(${PAC_CAL_TARGET} 0)
+    pico_add_extra_outputs(${PAC_CAL_TARGET})
+endif ()
