@@ -95,6 +95,10 @@ void usb_start() {
 
 void usbDeviceTimerCallback(TimerHandle_t xTimer) {
     tud_task();
+
+    // Send any queued dump output from this context, since it's the only one
+    // allowed to touch TinyUSB
+    shell_drain_output();
 }
 
 void clear_data_transmission_lights_timer(TimerHandle_t xTimer) {
