@@ -19,6 +19,15 @@
 #define DXL_MAX_PARAMS (DXL_MAX_PACKET_SIZE - 10)
 
 /**
+ * @brief Most bytes Protocol 2.0 byte stuffing can add to a run of n bytes
+ *
+ * The sender inserts an extra 0xFD after every FF FF FD in the instruction,
+ * error and parameter bytes, so a packet grows by at most one byte in three.
+ * Receive buffers sized from a register count must allow for it.
+ */
+#define DXL_MAX_STUFFED_BYTES(n) (((n) + 2) / 3)
+
+/**
  * @brief Result codes for Dynamixel operations
  */
 typedef enum {

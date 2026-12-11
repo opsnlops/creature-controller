@@ -248,6 +248,60 @@ void test_buffer_overflow(void) {
 /**
  * Test result_to_string returns meaningful strings.
  */
+/**
+ * A real Sync Read reply captured from Dynamixel 6 on the HW5 bench while it
+ * was moving. Present Velocity is -3 (FD FF FF FF), which follows Present
+ * Load's FF FF, so the servo stuffed an extra 0xFD and the reply is 33 bytes
+ * instead of the 32 that 21 data bytes would suggest.
+ */
+void test_parse_stuffed_status_from_bench(void) {
+    const u8 wire[] = {0xFF, 0xFF, 0xFD, 0x00, 0x06, 0x1A, 0x00, 0x55, 0x00, 0xFF, 0xFF,
+                       0xFD, 0xFD, 0xFF, 0xFF, 0xFF, 0x4F, 0x06, 0x00, 0x00, 0x00, 0x00,
+                       0x00, 0x00, 0x4E, 0x06, 0x00, 0x00, 0x32, 0x00, 0x1C, 0xE8, 0x9D};
+    const u8 data[] = {0xFF, 0xFF, 0xFD, 0xFF, 0xFF, 0xFF, 0x4F, 0x06, 0x00, 0x00, 0x00,
+                       0x00, 0x00, 0x00, 0x4E, 0x06, 0x00, 0x00, 0x32, 0x00, 0x1C};
+
+    TEST_ASSERT_EQUAL(sizeof(data) + 11 + 1, sizeof(wire));
+
+    dxl_packet_t pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    TEST_ASSERT_EQUAL(DXL_OK, dxl_parse_packet(wire, sizeof(wire), &pkt));
+    TEST_ASSERT_EQUAL_HEX8(0x06, pkt.id);
+    TEST_ASSERT_EQUAL_HEX8(DXL_INST_STATUS, pkt.instruction);
+    TEST_ASSERT_EQUAL_HEX8(0x00, pkt.error);
+    TEST_ASSERT_EQUAL(sizeof(data), pkt.param_count);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, pkt.params, sizeof(data));
+
+    // One byte short, as the old exactly-sized receive buffer left it
+    TEST_ASSERT_EQUAL(DXL_INVALID_PACKET, dxl_parse_packet(wire, sizeof(wire) - 1, &pkt));
+}
+
+/**
+ * The receive buffer allowance covers the worst case: data made entirely of
+ * FF FF FD runs, each of which gets a stuffed 0xFD.
+ */
+void test_max_stuffed_bytes_covers_worst_case(void) {
+    dxl_packet_t pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.id = 1;
+    pkt.instruction = DXL_INST_WRITE;
+    pkt.param_count = 21;
+    for (u16 i = 0; i < pkt.param_count; i++) {
+        pkt.params[i] = (i % 3 == 2) ? 0xFD : 0xFF;
+    }
+
+    u8 buf[DXL_MAX_PACKET_SIZE];
+    size_t len = 0;
+    TEST_ASSERT_EQUAL(DXL_OK, dxl_build_packet(&pkt, buf, sizeof(buf), &len));
+
+    size_t stuffed = len - (10 + pkt.param_count);
+    TEST_ASSERT_EQUAL(7, stuffed);
+    TEST_ASSERT_TRUE(stuffed <= DXL_MAX_STUFFED_BYTES(pkt.param_count));
+    TEST_ASSERT_EQUAL(0, DXL_MAX_STUFFED_BYTES(0));
+    TEST_ASSERT_EQUAL(1, DXL_MAX_STUFFED_BYTES(3));
+    TEST_ASSERT_EQUAL(8, DXL_MAX_STUFFED_BYTES(22));
+}
+
 void test_result_to_string(void) {
     TEST_ASSERT_EQUAL_STRING("OK", dxl_result_to_string(DXL_OK));
     TEST_ASSERT_EQUAL_STRING("Timeout", dxl_result_to_string(DXL_TIMEOUT));
@@ -279,6 +333,8 @@ int main(void) {
     RUN_TEST(test_multi_byte_params);
     RUN_TEST(test_zero_param_packet);
     RUN_TEST(test_buffer_overflow);
+    RUN_TEST(test_parse_stuffed_status_from_bench);
+    RUN_TEST(test_max_stuffed_bytes_covers_worst_case);
     RUN_TEST(test_result_to_string);
     RUN_TEST(test_error_to_string);
 
