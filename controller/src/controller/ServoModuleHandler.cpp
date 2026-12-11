@@ -141,7 +141,8 @@ Result<bool> ServoModuleHandler::firmwareReadyForInitialization(u32 firmwareVer)
 
     // Accept any firmware version this controller knows how to talk to. A HW3
     // board reports 3 (standard servos only); a HW4 board reports 4 (adds
-    // Dynamixel). One controller binary supports either.
+    // Dynamixel); a HW5 board reports 5 (Dynamixel only). One controller binary
+    // supports all of them.
     if (firmwareVer < MIN_SUPPORTED_FIRMWARE_VERSION || firmwareVer > MAX_SUPPORTED_FIRMWARE_VERSION) {
         std::string errorMessage =
             fmt::format("Unsupported firmware version on module {}: got {}, this controller supports {}-{}",
@@ -154,8 +155,9 @@ Result<bool> ServoModuleHandler::firmwareReadyForInitialization(u32 firmwareVer)
     // Save the firmware version
     this->firmwareVersion = firmwareVer;
 
-    logger->info("firmware is ready for initialization on module {} (version {}, Dynamixel {})",
+    logger->info("firmware is ready for initialization on module {} (version {}, standard servos {}, Dynamixel {})",
                  UARTDevice::moduleNameToString(getModuleName()), firmwareVer,
+                 firmwareVer <= STANDARD_SERVO_MAX_FIRMWARE_VERSION ? "supported" : "not supported",
                  firmwareVer >= DYNAMIXEL_MIN_FIRMWARE_VERSION ? "supported" : "not supported");
     this->messageRouter->setHandlerState(this->moduleId, creatures::io::MotorHandlerState::configuring);
 
@@ -168,7 +170,8 @@ Result<bool> ServoModuleHandler::firmwareReadyForInitialization(u32 firmwareVer)
         const auto error = configResult.getError().value();
 
         // An incompatible creature/hardware pairing - e.g. a creature with
-        // Dynamixel motors attached to HW3 firmware - cannot run on this board.
+        // Dynamixel motors attached to HW3 firmware, or standard servos attached
+        // to HW5 firmware - cannot run on this board.
         // Surface it clearly and halt rather than limp along with a creature
         // that physically can't work here.
         if (error.getErrorType() == ControllerError::IncompatibleHardware) {

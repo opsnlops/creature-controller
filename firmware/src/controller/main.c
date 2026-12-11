@@ -50,7 +50,7 @@ static void log_system_info(void);
 // Startup task prototype
 portTASK_FUNCTION_PROTO(startup_task, pvParameters);
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 extern dxl_hal_context_t *dxl_ctx;
 
 static void dxl_scan_debug_callback(u8 id, u16 model_number, u8 firmware_version) {
@@ -152,12 +152,17 @@ static void initialize_binary_info(void) {
     bi_decl(bi_program_feature(CREATURE_PROTOCOL_VERSION_STRING))
     bi_decl(bi_program_feature("Baud: 115200,N,8,1"))
     bi_decl(bi_program_url("https://creature.engineering/hardware/creature-controller/"))
+#ifdef POWER_PIN
     bi_decl(bi_1pin_with_name(POWER_PIN, "Power Relay"))
+#endif
     bi_decl(bi_1pin_with_name(STATUS_LIGHTS_LOGIC_BOARD_PIN, "Status Lights for Logic Board"))
+#if CC_HAS_PWM_SERVOS
     bi_decl(bi_1pin_with_name(STATUS_LIGHTS_SERVOS_PIN, "Status Lights for the Servos"))
+#endif
 #ifdef CC_VER2
     bi_decl(bi_2pins_with_func(UART_TX_PIN, UART_RX_PIN, GPIO_FUNC_UART))
 #endif
+#if CC_HAS_PWM_SERVOS
     bi_decl(bi_1pin_with_name(SERVO_0_GPIO_PIN, "Servo 0"))
     bi_decl(bi_1pin_with_name(SERVO_1_GPIO_PIN, "Servo 1"))
     bi_decl(bi_1pin_with_name(SERVO_2_GPIO_PIN, "Servo 2"))
@@ -166,8 +171,11 @@ static void initialize_binary_info(void) {
     bi_decl(bi_1pin_with_name(SERVO_5_GPIO_PIN, "Servo 5"))
     bi_decl(bi_1pin_with_name(SERVO_6_GPIO_PIN, "Servo 6"))
     bi_decl(bi_1pin_with_name(SERVO_7_GPIO_PIN, "Servo 7"))
+#endif
     bi_decl(bi_1pin_with_name(USB_MOUNTED_LED_PIN, "USB Mounted LED"))
+#if CC_HAS_RESET_PIN
     bi_decl(bi_1pin_with_name(CONTROLLER_RESET_PIN, "Controller Reset"))
+#endif
 
 #ifdef CC_VER2
     bi_decl(bi_program_feature("Requires Hardware Version: 2"))
@@ -187,6 +195,14 @@ static void initialize_binary_info(void) {
     bi_decl(bi_program_feature("Requires Hardware Version: 4"))
     bi_decl(bi_program_feature("Dynamixel servo support enabled"))
     bi_decl(bi_1pin_with_name(DXL_DATA_PIN, "Dynamixel Data Bus"))
+#endif
+#ifdef CC_VER5
+    bi_decl(bi_program_feature("Requires Hardware Version: 5"))
+    bi_decl(bi_program_feature("Dynamixel servo support enabled"))
+    bi_decl(bi_program_feature("Powered by USB-C PD"))
+    bi_decl(bi_1pin_with_name(DXL_DATA_PIN, "Dynamixel Data Bus"))
+    bi_decl(bi_1pin_with_name(STATUS_LIGHTS_DYNAMIXEL_PIN, "Status Lights for the Dynamixels"))
+    bi_decl(bi_1pin_with_name(EEPROM_WP_PIN, "EEPROM Write Protect"))
 #endif
 }
 
@@ -319,7 +335,7 @@ static bool initialize_communication_systems(void) {
  */
 static bool initialize_controller_systems(void) {
 
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
     // Initialize the power control pins for all motors
     init_motor_power_control();
     debug("set up the power control pins for all motors");
@@ -330,7 +346,7 @@ static bool initialize_controller_systems(void) {
     controller_start();
     debug("Controller initialized and started");
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Create the Dynamixel controller task
     xTaskCreate(dynamixel_controller_task, "dxl_ctrl", DXL_TASK_STACK_SIZE,
                 NULL, DXL_TASK_PRIORITY, NULL);
@@ -450,7 +466,7 @@ portTASK_FUNCTION(startup_task, pvParameters) {
 
     // Start off with all of the motors off, in case we are recovering from
     // a weird state
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
     disable_all_motors();
 #endif
 
@@ -459,7 +475,7 @@ portTASK_FUNCTION(startup_task, pvParameters) {
     usb_start();
     debug("USB initialized and started");
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Debug scan at startup
     info("scanning Dynamixel bus (IDs 0-10) for debugging...");
     dxl_scan(dxl_ctx, 0, 10, dxl_scan_debug_callback);

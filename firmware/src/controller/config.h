@@ -11,9 +11,12 @@
 
 // The hardware version this firmware was built for. It is reported to the host
 // in the INIT message so the controller knows the board's capabilities - most
-// importantly, whether Dynamixel is available (HW4 only). CC_VER4 also defines
-// CC_VER3, so CC_VER4 must be checked first.
-#if defined(CC_VER4)
+// importantly, whether Dynamixel is available (HW4 and HW5) and whether PWM
+// servos are (HW2-4). CC_VER4 also defines CC_VER3, so CC_VER4 must be checked
+// first. CC_VER5 stands alone: HW5 is not a superset of HW3.
+#if defined(CC_VER5)
+#define CREATURE_HARDWARE_VERSION 5
+#elif defined(CC_VER4)
 #define CREATURE_HARDWARE_VERSION 4
 #elif defined(CC_VER3)
 #define CREATURE_HARDWARE_VERSION 3
@@ -24,6 +27,67 @@
 // never sends an INIT. Firmware builds always define a CC_VERx via CMake, so 0
 // can never reach the wire.
 #define CREATURE_HARDWARE_VERSION 0
+#endif
+
+/*
+ * Board capabilities
+ *
+ * Code asks what the board can do through these (always 0 or 1, so test them
+ * with #if) rather than testing CC_VERx directly. HW5 broke the old "each
+ * version is a superset of the last" pattern, so a version number no longer
+ * says what a board has.
+ *
+ *   HW2  PWM servos, host reset pin, UART link, SPI position sense
+ *   HW3  PWM servos with per-servo power switches, host reset pin
+ *   HW4  HW3 plus a Dynamixel bus
+ *   HW5  Dynamixel only, powered entirely by a USB-C PD sink, EEPROM WP on a GPIO
+ */
+
+// Eight PWM servo outputs: the motor map, the PWM-wrap ISR and the
+// servo-module LED chain
+#if defined(CC_VER2) || defined(CC_VER3)
+#define CC_HAS_PWM_SERVOS 1
+#else
+#define CC_HAS_PWM_SERVOS 0
+#endif
+
+// A GPIO-switched power output per PWM servo (SERVO_n_POWER_PIN)
+#if defined(CC_VER3)
+#define CC_HAS_SERVO_POWER_CONTROL 1
+#else
+#define CC_HAS_SERVO_POWER_CONTROL 0
+#endif
+
+// A half-duplex Dynamixel TTL bus
+#if defined(CC_VER4) || defined(CC_VER5)
+#define CC_HAS_DYNAMIXEL 1
+#else
+#define CC_HAS_DYNAMIXEL 0
+#endif
+
+// An input the host can raise to ask for a re-configuration
+// (CONTROLLER_RESET_PIN)
+#if defined(CC_VER2) || defined(CC_VER3)
+#define CC_HAS_RESET_PIN 1
+#else
+#define CC_HAS_RESET_PIN 0
+#endif
+
+// The personality EEPROM's write-protect pin is driven by a GPIO
+// (EEPROM_WP_PIN), so the firmware can write the EEPROM
+#if defined(CC_VER5)
+#define CC_HAS_EEPROM_WP 1
+#else
+#define CC_HAS_EEPROM_WP 0
+#endif
+
+// The whole board, motors included, runs from one USB-C PD sink. The motor rail
+// is the PD contract voltage and can't be switched by firmware: if the firmware
+// is running, the motors have power.
+#if defined(CC_VER5)
+#define CC_HAS_USB_PD_POWER 1
+#else
+#define CC_HAS_USB_PD_POWER 0
 #endif
 
 #define INIT_REQUEST_TIME_MS 1000
@@ -37,6 +101,12 @@
 // Configure the watchdog timer
 #define WATCHDOG_TIMEOUT_MS 5000
 #define PWM_WRAPS_PER_WATCHDOG_UPDATE 100
+
+// Boards without PWM servos have no PWM-wrap ISR, so a hardware repeating timer
+// takes its place as the watchdog feeder. It ticks at SERVO_FREQUENCY and feeds
+// every PWM_WRAPS_PER_WATCHDOG_UPDATE ticks, the same cadence as the ISR, and
+// goes through the same health gate.
+#define WATCHDOG_FEED_TIMER_PERIOD_US (1000000 / SERVO_FREQUENCY)
 
 // Watchdog health gate. The PWM-wrap ISR refreshes the hardware watchdog, but
 // that ISR runs off the PWM hardware IRQ independent of the FreeRTOS scheduler
@@ -63,7 +133,9 @@
 #define MAX_NUMBER_OF_STEPPERS 8
 
 // Devices
+#if !defined(CC_VER5) // No copper on GPIO 28 on HW5
 #define POWER_PIN 28
+#endif
 
 /*
  * Power-on hours odometer
@@ -78,15 +150,19 @@
  * CC_VERx guards. That also lets the host unit tests pull them in directly.
  */
 
-// Master enable for the power-on hours odometer. OFF by default: on current
-// CC_VER3 boards the 24FC256 WP pin is tied to 3V3 (active-high write-protect),
-// so the EEPROM array is read-only at runtime - the 15-minute persist writes
-// are silently inhibited and UP_HRS/MTR_HRS reset to 0 on every boot. Enable
-// this only on a board revision where WP is GPIO-controlled (or tied low).
+// Master enable for the power-on hours odometer. On HW3/HW4 the 24FC256 WP pin
+// is tied to 3V3 (active-high write-protect), so the EEPROM array is read-only
+// at runtime - the 15-minute persist writes would be silently inhibited and
+// UP_HRS/MTR_HRS would reset to 0 on every boot. HW5 puts WP on a GPIO
+// (CC_HAS_EEPROM_WP), so the odometer runs there and nowhere else.
 // The pure record logic still builds and is unit-tested regardless of this
 // switch; this only gates the runtime feature (boot restore, persist timer,
 // motor sampling, and the UP_HRS/MTR_HRS STATS fields).
+#if CC_HAS_EEPROM_WP
+#define USE_POWER_HOURS 1
+#else
 #define USE_POWER_HOURS 0
+#endif
 
 #define EEPROM_TOTAL_SIZE 32768      // 24C256-class part: 32 KB
 #define EEPROM_HOURS_REGION_SIZE 256 // Bytes reserved at the top
@@ -96,6 +172,12 @@
 #define EEPROM_HOURS_MAGIC 0x4852                         // 'H','R' - an hours record
 #define EEPROM_HOURS_PERSIST_INTERVAL_MS (15 * 60 * 1000) // Persist every 15 minutes
 #define EEPROM_WRITE_CYCLE_MS 10                          // EEPROM internal write-cycle wait
+
+// Boards with a GPIO-driven WP pin hold WP low until the EEPROM has finished its
+// internal write cycle, found by ack polling: the chip doesn't acknowledge its
+// address while it is busy. The 24FC256's write cycle is 5 ms at most.
+#define EEPROM_ACK_POLL_INTERVAL_US 100
+#define EEPROM_ACK_POLL_TIMEOUT_US 10000
 
 // The motor power rail is considered "on" once the incoming-motor-power
 // PAC1954 channel reads above this many volts.
@@ -146,7 +228,56 @@
 
 #endif
 
-#ifdef CC_VER4
+#ifdef CC_VER5
+
+/*
+ * HW5: the Smart Controller, rev E (RP2350A)
+ *
+ * GPIO map (everything else has no copper):
+ *    0 / 1   UART0 debug console on JP1 (set in boards/creature_controller_hw5.h)
+ *    4 / 5   I2C0: PAC1954 0x10, MCP9808 0x18, 24FC256 personality EEPROM 0x50
+ *    8       EEPROM WP (10k pull-up: write-protected unless driven low)
+ *   12       Dynamixel status pixels, 8 x WS2812
+ *   13       D4, the white "USB" LED
+ *   15       Status pixels S0-S3, 4 x WS2812
+ *   19       Pendant pixels (J_PENDANT pin 2, through 330R)
+ *   22       Dynamixel data (J2 pin 3)
+ */
+
+#define USE_EEPROM 1
+
+// Define the EEPROM page size (check the EEPROM's datasheet)
+#define EEPROM_PAGE_SIZE 64
+
+#define EEPROM_SDA_PIN 4
+#define EEPROM_SCL_PIN 5
+#define EEPROM_I2C_BUS i2c0
+#define EEPROM_I2C_ADDR 0x50
+
+// Write-protect for the whole array while high. A 10k pull-up holds it high
+// through reset; the firmware drives it high at boot and low only for writes.
+#define EEPROM_WP_PIN 8
+
+// The NeoPixel status lights. The Dynamixel bus owns pio1.
+#define STATUS_LIGHTS_TIME_MS 20
+#define STATUS_LIGHTS_PIO pio0
+
+// S0-S3, a 2 x 2 block left of the USB-C connector: S0 firmware state, S1
+// running, S2 USB, S3 UART
+#define STATUS_LIGHTS_LOGIC_BOARD_PIN 15
+#define STATUS_LIGHTS_LOGIC_BOARD_IS_RGBW false
+
+// Pendant connector (J_PENDANT: 1 GND, 2 data, 3 logic 5 V). Not driven yet:
+// what goes on it, and how many pixels, is still open.
+#define STATUS_LIGHTS_PENDANT_PIN 19
+
+#define USB_MOUNTED_LED_PIN 13
+
+#define SENSOR_I2C_TIMER_TIME_MS 200
+
+#endif
+
+#if CC_HAS_DYNAMIXEL
 
 // Dynamixel bus configuration
 #define DXL_DATA_PIN 22
@@ -168,6 +299,12 @@
 // power comes back, so the report only needs to be often enough that the
 // controller knows the servos are still offline (50 frames = 1s at 50Hz).
 #define DXL_SENSOR_REPORT_OFFLINE_INTERVAL_FRAMES 50
+
+// Release Dynamixel torque when no POS frame has arrived for this long while
+// the controller is still connected, as when it hangs with the port open. A
+// disconnect already releases torque. Torque comes back with the next frame.
+// The controller streams at 50 Hz, so this is 100 missed frames.
+#define DXL_FRAME_TIMEOUT_MS 2000
 
 // Longest a single DSENSE servo token can be, used to stop building the message
 // before the buffer runs out: "\tD255 999.9 -32768 65535 -2147483648 0"
@@ -191,7 +328,17 @@
 #define DXL_WRITE_RETRY_DELAY_MS 20
 
 // Dynamixel status LED chain (one WS2812 per smart servo slot, ordered by ID)
+#ifdef CC_VER5
+// A 2 x 4 block in the lower-left corner: DXL0-3 bottom to top in the right
+// column, DXL4-7 bottom to top in the left column
+#define STATUS_LIGHTS_DYNAMIXEL_PIN 12
+#else
 #define STATUS_LIGHTS_DYNAMIXEL_PIN 34
+
+// GPIO 34 is outside the default 0-31 PIO window, so the status-light PIO is
+// moved to the 16-47 window (RP2350B only)
+#define STATUS_LIGHTS_PIO_GPIO_BASE 16
+#endif
 #define STATUS_LIGHTS_DYNAMIXEL_COUNT 8
 #define STATUS_LIGHTS_DYNAMIXEL_IS_RGBW false
 #define STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS 64
@@ -367,8 +514,10 @@
 #endif
 
 // Used by the controller to signal that we need to reset
+#if CC_HAS_RESET_PIN
 #define CONTROLLER_RESET_PIN 23
 #define CONTROLLER_RESET_SIGNAL_PERIOD_MS 250
+#endif
 
 //
 // Should we use the sensors?
@@ -442,6 +591,88 @@
 #define INCOMING_MOTOR_POWER_SENSOR_SLOT 1
 #define V3v3_SENSOR_SLOT 2
 #endif
+
+#endif
+
+#ifdef CC_VER5
+
+#define SENSORS_I2C_BUS i2c0
+#define SENSORS_I2C_FREQ 400000
+#define SENSORS_I2C_SDA_PIN 4
+#define SENSORS_I2C_SCL_PIN 5
+
+#define I2C_DEVICE_MCP9808 0x18
+#define I2C_DEVICE_MCP9808_PRODUCT_ID 0x400 // This is used to make sure we're talking to the right device
+
+#define I2C_PAC1954_PRODUCT_ID 0x7B // This is used to make sure we're talking to the right device
+
+#define I2C_BOARD_PAC1954 0x10
+
+// All four PAC1954 channels are used on HW5:
+//   SENSE1  USB-C input, the whole board's draw (the PD contract voltage)
+//   SENSE2  motor rail to J2 (the PD contract voltage, always on)
+//   SENSE3  3V3
+//   SENSE4  logic 5 V ("VBUS": pixels, pendant, the 3V3 LDO)
+#define I2C_PAC1954_SENSOR_COUNT 4
+#define I2C_BOARD_PAC1954_SENSOR_COUNT 4
+
+#define USB_IN_SENSOR_SLOT 0
+#define INCOMING_MOTOR_POWER_SENSOR_SLOT 1
+#define V3v3_SENSOR_SLOT 2
+#define VBUS_SENSOR_SLOT 3
+
+// Every shunt is a 4 mOhm part, and the PAC1954 driver's current and power
+// full scale assume exactly that. The motor rail, 3V3 and logic 5 V channels
+// aren't Kelvin connected, so their copper adds resistance. Readings are scaled
+// by nominal / effective; values are in micro-ohms, one per slot.
+//
+// Calibrated on rev E board 1 on 2026-12-08 with pac-cal (src/pac_cal), which
+// steps one load at a time and compares the change on each channel with the
+// near-Kelvin USB-C input, so offsets cancel:
+// - Logic 5 V, pixel load: 18060 (pixel steps of 18017 and 18106).
+// - 3V3: 53000 (CPU load step), within 2% of the copper model.
+// - USB-C in and the motor rail: the copper model at the measured copper
+//   factor, k = 1.657 (4010 and 4278).
+//
+// The logic 5 V shunt isn't Kelvin connected, and its sense tap sits on the
+// copper that feeds the pixels, so pixel current crosses more copper than the
+// 3V3 regulator's input current does. The regulator's share sees the lower
+// value below; sensor.c splits the reading using the 3V3 channel.
+#define I2C_BOARD_PAC1954_NOMINAL_SHUNT_MICRO_OHMS 4000.0f
+#define I2C_BOARD_PAC1954_EFFECTIVE_SHUNT_MICRO_OHMS {4010.0f, 4278.0f, 53000.0f, 18060.0f}
+#define I2C_BOARD_PAC1954_VBUS_LDO_SHUNT_MICRO_OHMS 16750.0f
+
+// Sense-voltage offset per slot, in micro-volts, subtracted before the shunt
+// correction (readings clamp at zero). Rev E board 1, 2026-12-08: about 12 uV
+// on every channel, judged from the motor rail (which carries only its LED)
+// and an inline FNB58 on the USB-C input. It wanders by about +/-7 uV over
+// minutes, so idle readings carry about +/-1.7 mA of uncertainty on USB-C in
+// and the motor rail, 0.4 mA on logic 5 V and 0.15 mA on 3V3. There is no
+// state in which a channel is known to carry no current, so it can't be
+// zeroed in the field.
+#define I2C_BOARD_PAC1954_VSENSE_OFFSET_MICRO_VOLTS {12.0f, 12.0f, 12.0f, 12.0f}
+
+/*
+ * USB-C PD
+ *
+ * A TPS25730AD sink, configured only by straps. Two jumpers choose the request:
+ * both on 1-2 asks for 5 V, both on 2-3 asks for exactly 12 V (no fallback), and
+ * 3 A is the most either contract allows. Nothing on the PD chip reaches the
+ * RP2350, so the contract is read from the USB-C input voltage.
+ */
+
+// Above this, the board is running on a 12 V contract; below it, 5 V
+#define USB_PD_12V_CONTRACT_MIN_VOLTAGE 9.0f
+
+// Below this the USB-C input reading isn't a contract at all (the PAC1954 has
+// not produced a first sample yet)
+#define USB_PD_CONTRACT_MIN_VOLTAGE 3.0f
+
+// Warn once the board's total draw passes this, close to the 3 A contract
+#define USB_PD_CURRENT_WARNING_AMPS 2.7f
+
+// Don't repeat the over-current warning more often than this
+#define USB_PD_CURRENT_WARNING_INTERVAL_MS 10000
 
 #endif
 

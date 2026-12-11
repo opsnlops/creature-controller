@@ -23,6 +23,11 @@ jobs:
           - 2
           - 3
           - 4
+          - 5
+        exclude:
+          # HW5 is an RP2350A board; there is no RP2040 build of it
+          - platform: rp2040
+            hardware_version: 5
 
     steps:
       - uses: actions/checkout@v7

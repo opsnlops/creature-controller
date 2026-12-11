@@ -528,8 +528,12 @@ static dxl_result_t dxl_hal_txrx_multi_locked(dxl_hal_context_t *ctx, const dxl_
         return result;
     }
 
-    // Each response: header(4) + id(1) + length(2) + instruction(1) + error(1) + data + crc(2) = 11 + data
-    u32 bytes_per_response = (u32)data_per_response + 11;
+    // Each response: header(4) + id(1) + length(2) + instruction(1) + error(1) + data + crc(2) = 11 + data,
+    // plus byte stuffing. A reply whose error and data bytes contain FF FF FD
+    // (a small negative velocity does it) carries an extra 0xFD, so a buffer
+    // sized for unstuffed replies cuts off the end of the last one. The wait
+    // ends when the bus goes idle, so the extra room costs nothing.
+    u32 bytes_per_response = (u32)data_per_response + 11 + DXL_MAX_STUFFED_BYTES((u32)data_per_response + 1);
     u32 rx_buf_size = bytes_per_response * expected_count;
     if (rx_buf_size > DXL_MULTI_RX_BUF_SIZE) {
         error("dxl_hal_txrx_multi: RX buffer too small (%lu > %u)", rx_buf_size, DXL_MULTI_RX_BUF_SIZE);

@@ -1,22 +1,19 @@
 
 
-#include "pico/stdlib.h"
 #include "pico/stdio.h"
+#include "pico/stdlib.h"
 
 #include "controller/controller.h"
 #include "device/power_control.h"
 #include "logging/logging.h"
 
-
 #include "controller/config.h"
 #include "types.h"
 
-
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
 
 // Defined in controller/controller.c
 extern MotorMap motor_map[MOTOR_MAP_SIZE];
-
 
 /**
  * @brief Initialize power control pins for all motors
@@ -34,8 +31,7 @@ void init_motor_power_control(void) {
         // Start with motors powered off for safety
         gpio_put(motor_map[i].power_pin, false);
 
-        debug("motor %s power pin %u initialized (powered off)",
-              motor_map[i].motor_id, motor_map[i].power_pin);
+        debug("motor %s power pin %u initialized (powered off)", motor_map[i].motor_id, motor_map[i].power_pin);
     }
 
     info("all motor power control pins initialized");
@@ -47,7 +43,7 @@ void init_motor_power_control(void) {
  * @param motor_id The motor ID string (e.g., "0", "1", etc.)
  * @return true if power was enabled successfully, false if motor not found
  */
-bool enable_motor_power(const char* motor_id) {
+bool enable_motor_power(const char *motor_id) {
     if (motor_id == NULL || motor_id[0] == '\0') {
         warning("motor_id is null while enabling motor power");
         return false;
@@ -66,8 +62,7 @@ bool enable_motor_power(const char* motor_id) {
         gpio_put(motor_map[motor_index].power_pin, true);
         result = true;
 
-        info("enabled power for motor %s (pin %u)",
-             motor_id, motor_map[motor_index].power_pin);
+        info("enabled power for motor %s (pin %u)", motor_id, motor_map[motor_index].power_pin);
 
         xSemaphoreGive(motor_map_mutex);
     } else {
@@ -83,7 +78,7 @@ bool enable_motor_power(const char* motor_id) {
  * @param motor_id The motor ID string (e.g., "0", "1", etc.)
  * @return true if power was disabled successfully, false if motor not found
  */
-bool disable_motor_power(const char* motor_id) {
+bool disable_motor_power(const char *motor_id) {
     if (motor_id == NULL || motor_id[0] == '\0') {
         warning("motor_id is null while disabling motor power");
         return false;
@@ -102,8 +97,7 @@ bool disable_motor_power(const char* motor_id) {
         gpio_put(motor_map[motor_index].power_pin, false);
         result = true;
 
-        info("disabled power for motor %s (pin %u)",
-             motor_id, motor_map[motor_index].power_pin);
+        info("disabled power for motor %s (pin %u)", motor_id, motor_map[motor_index].power_pin);
 
         xSemaphoreGive(motor_map_mutex);
     } else {
@@ -169,8 +163,7 @@ bool enable_all_motors(void) {
     if (all_successful) {
         info("powered up %u/%u configured motors", powered_count, configured_count);
     } else {
-        warning("only powered up %u/%u configured motors",
-                powered_count, configured_count);
+        warning("only powered up %u/%u configured motors", powered_count, configured_count);
     }
 
     return all_successful;
@@ -208,7 +201,7 @@ bool disable_all_motors(void) {
  * @param motor_id The motor ID string (e.g., "0", "1", etc.)
  * @return true if motor has power, false if not (or motor not found)
  */
-bool is_motor_powered(const char* motor_id) {
+bool is_motor_powered(const char *motor_id) {
     if (motor_id == NULL || motor_id[0] == '\0') {
         warning("motor_id is null while checking motor power");
         return false;

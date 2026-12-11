@@ -8,6 +8,7 @@
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 #include "hardware/watchdog.h"
+#include "pico/time.h"
 
 #include "device/power_control.h"
 #include "io/message_processor.h"
@@ -20,7 +21,7 @@
 #include "types.h"
 #include "version.h"
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 #include "dynamixel/dynamixel_hal.h"
 #include "dynamixel/dynamixel_registers.h"
 #include "dynamixel/dynamixel_servo.h"
@@ -31,6 +32,7 @@
 
 // Stats
 extern volatile u64 number_of_pwm_wraps;
+extern volatile u64 position_messages_processed;
 
 // Counter of how many times we've the PWM counter roll over since the last
 // watchdog update
@@ -38,6 +40,8 @@ volatile u32 watchdog_wrap_count = 0UL;
 
 // Mutex for thread-safe access to motor_map
 SemaphoreHandle_t motor_map_mutex;
+
+#if CC_HAS_PWM_SERVOS
 
 /*
  * The following map is used to map motor IDs to GPIO pins!
@@ -61,8 +65,30 @@ MotorMap motor_map[MOTOR_MAP_SIZE] = {
     {"6", SERVO_6_GPIO_PIN, (SERVO_6_GPIO_PIN >> 1u) & 7u, SERVO_6_GPIO_PIN & 1u, SERVO_6_POWER_PIN, 0, 0, 0, 0, false},
     {"7", SERVO_7_GPIO_PIN, (SERVO_7_GPIO_PIN >> 1u) & 7u, SERVO_7_GPIO_PIN & 1u, SERVO_7_POWER_PIN, 0, 0, 0, 0,
      false}};
+#else
+/*
+ * No PWM servos on this board, so no PWM-wrap ISR to feed the watchdog. A
+ * hardware repeating timer stands in for it at the same rate. Like the ISR it
+ * runs from a hardware interrupt, independent of the scheduler, and refreshes
+ * the watchdog only through watchdog_feed() and its health gate.
+ */
+static repeating_timer_t watchdog_feed_timer;
 
-#ifdef CC_VER4
+static bool watchdog_feed_timer_callback(repeating_timer_t *rt) {
+    (void)rt;
+
+    watchdog_wrap_count++;
+    if (watchdog_wrap_count >= PWM_WRAPS_PER_WATCHDOG_UPDATE) {
+        watchdog_wrap_count = 0;
+        watchdog_feed();
+    }
+
+    // Keep repeating
+    return true;
+}
+#endif
+
+#if CC_HAS_DYNAMIXEL
 // Dynamixel motor map
 DynamixelMotorEntry dxl_motors[MAX_DYNAMIXEL_SERVOS] = {0};
 u8 dxl_motor_count = 0;
@@ -120,6 +146,7 @@ volatile bool controller_safe_to_run = false;
  */
 TimerHandle_t controller_init_request_timer = NULL;
 
+#if CC_HAS_RESET_PIN
 /**
  * This timer is used to check if the controller is requesting
  * us to reset. Used to signal that the controller has restarted
@@ -130,6 +157,7 @@ TimerHandle_t controller_init_request_timer = NULL;
  * the controller has been restarted.
  */
 TimerHandle_t controller_reset_request_check_timer = NULL;
+#endif
 
 /**
  * The current state of the firmware
@@ -144,6 +172,14 @@ enum FirmwareState controller_firmware_state = idle;
  * This is set in the position handler
  */
 volatile bool has_first_frame_been_received = false;
+
+#if CC_HAS_DYNAMIXEL
+// Set when the Dynamixel task released torque because frames stopped arriving
+// (DXL_FRAME_TIMEOUT_MS); cleared when frames resume, or when a disconnect or a
+// new configuration starts over. Owned by the Dynamixel task, apart from those
+// resets.
+static volatile bool dxl_frame_timed_out = false;
+#endif
 
 void controller_init() {
     info("init-ing the controller");
@@ -178,7 +214,7 @@ void controller_init() {
         return;
     }
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     // Initialize the Dynamixel motor map mutex
     dxl_motors_mutex = xSemaphoreCreateMutex();
     if (dxl_motors_mutex == NULL) {
@@ -201,6 +237,7 @@ void controller_init() {
 
 #endif
 
+#if CC_HAS_RESET_PIN
     // Set up the GPIO pin for monitoring for a reset signal
     gpio_set_function(CONTROLLER_RESET_PIN, GPIO_FUNC_SIO);
     gpio_set_dir(CONTROLLER_RESET_PIN, GPIO_IN);
@@ -220,7 +257,24 @@ void controller_init() {
         fatal("Failed to create controller_reset_request_check_timer");
         return;
     }
+#endif
 }
+
+#if !CC_HAS_PWM_SERVOS
+
+void controller_start() {
+    info("starting the controller");
+
+    // Nothing to drive here but the Dynamixel bus, which has its own task.
+    // Stand in for the PWM-wrap ISR as the watchdog feeder. A negative period
+    // schedules each tick from the previous one's start, not its end.
+    if (!add_repeating_timer_us(-WATCHDOG_FEED_TIMER_PERIOD_US, watchdog_feed_timer_callback, NULL,
+                                &watchdog_feed_timer)) {
+        fatal("failed to start the watchdog feed timer");
+    }
+}
+
+#else
 
 void controller_start() {
     info("starting the controller");
@@ -247,8 +301,10 @@ void controller_start() {
     irq_set_exclusive_handler(PWM_IRQ_WRAP, on_pwm_wrap_handler);
     irq_set_enabled(PWM_IRQ_WRAP, true);
 
+#if CC_HAS_RESET_PIN
     // Start the timer that checks for a request to reset from the controller
     xTimerStart(controller_reset_request_check_timer, 0);
+#endif
 }
 
 u8 getMotorMapIndex(const char *motor_id) {
@@ -381,6 +437,8 @@ void __isr on_pwm_wrap_handler() {
     }
 }
 
+#endif // CC_HAS_PWM_SERVOS
+
 void send_init_request(TimerHandle_t xTimer) {
 
     // Avoid unused parameter warning
@@ -388,14 +446,16 @@ void send_init_request(TimerHandle_t xTimer) {
 
     char message[USB_SERIAL_OUTGOING_MESSAGE_MAX_LENGTH] = {0};
 
-    // Report our hardware version (3 = standard servos only, 4 = adds Dynamixel)
-    // so the host can configure us for what this board can actually drive.
+    // Report our hardware version (3 = standard servos only, 4 = adds Dynamixel,
+    // 5 = Dynamixel only) so the host can configure us for what this board can
+    // actually drive.
     snprintf(message, USB_SERIAL_OUTGOING_MESSAGE_MAX_LENGTH, "INIT\t%u", CREATURE_HARDWARE_VERSION);
 
     send_to_controller(message);
     debug("sent init request");
 }
 
+#if CC_HAS_PWM_SERVOS
 u32 pwm_set_freq_duty(const u32 slice_num, const u32 chan, const u32 frequency, const int d) {
     const u32 clock = 125000000;
     u32 divider16 = clock / frequency / 4096 + (clock % (frequency * 4096) != 0);
@@ -407,6 +467,7 @@ u32 pwm_set_freq_duty(const u32 slice_num, const u32 chan, const u32 frequency, 
     pwm_set_chan_level(slice_num, chan, wrap * d / 100);
     return wrap;
 }
+#endif
 
 /**
  * Called from a timer in usb.c when the CDC is connected
@@ -431,8 +492,9 @@ void controller_disconnected() {
     info("controller disconnected, stopping");
     controller_safe_to_run = false;
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     dynamixel_request_torque_all(false);
+    dxl_frame_timed_out = false;
 #endif
 
     // Back to idle we go!
@@ -462,10 +524,10 @@ void first_frame_received(const bool yesOrNo) {
     if (yesOrNo) {
         info("We've received our first frame from the controller!");
 
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
         enable_all_motors();
 #endif
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL && CC_HAS_SERVO_POWER_CONTROL
         // Powering the PWM motor rails just above can sag the supply the
         // Dynamixels share hard enough to reboot them — wiping the settings we
         // verified moments ago (Profile Velocity back to factory default,
@@ -475,18 +537,24 @@ void first_frame_received(const bool yesOrNo) {
         // write-confirm retries absorb their boot time) and ends by enabling
         // torque itself now that the first frame is here.
         dxl_reinit_requested = true;
+#elif CC_HAS_DYNAMIXEL
+        // Nothing is switched on here, so the settings verified at CONFIG are
+        // still good. Just ask the Dynamixel task for torque; it enables only
+        // the servos whose settings it confirmed, and never during an E-stop.
+        dynamixel_request_torque_all(true);
 #endif
     } else {
         info("We haven't received our first frame from the controller yet");
-#ifdef CC_VER3
+#if CC_HAS_SERVO_POWER_CONTROL
         disable_all_motors();
 #endif
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
         dynamixel_request_torque_all(false);
 #endif
     }
 }
 
+#if CC_HAS_RESET_PIN
 void controller_reset_request_check_timer_callback(TimerHandle_t xTimer) {
     if (gpio_get(CONTROLLER_RESET_PIN)) {
         info("Controller reset request received");
@@ -504,7 +572,9 @@ void controller_reset_request_check_timer_callback(TimerHandle_t xTimer) {
         debug("started asking the computer for our configuration");
     }
 }
+#endif
 
+#if CC_HAS_PWM_SERVOS
 /**
  * @brief Check if a motor is configured by the computer
  *
@@ -582,8 +652,9 @@ void resetServoMotorMap(void) {
         warning("failed to take motor_map_mutex in resetServoMotorMap");
     }
 }
+#endif // CC_HAS_PWM_SERVOS
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 
 // Whether the incoming motor power rail is currently up. Starts true so a board
 // that boots with the motors already powered does not see a spurious "restored"
@@ -631,6 +702,7 @@ void resetDynamixelMotorMap(void) {
     // Any torque request still queued refers to a configuration that is about to
     // cease to exist, so drop it rather than let it be applied to the new map.
     dxl_torque_request = DXL_TORQUE_REQUEST_NONE;
+    dxl_frame_timed_out = false;
 
     // Let go of the servos before we forget they exist. Once the map is cleared
     // there is no list of IDs left to command, so anything still holding torque
@@ -778,12 +850,34 @@ static void dynamixel_mark_velocity_confirmed(u8 dxl_id, bool confirmed) {
         for (u8 i = 0; i < dxl_motor_count; i++) {
             if (dxl_motors[i].dxl_id == dxl_id) {
                 dxl_motors[i].velocity_confirmed = confirmed;
+                // A servo that just confirmed its settings is answering; one
+                // that didn't is treated as not answering, so the telemetry
+                // reads give it another try if it turns up.
+                dxl_motors[i].answering = confirmed;
                 break;
             }
         }
         xSemaphoreGive(dxl_motors_mutex);
     } else {
         warning("failed to take dxl_motors_mutex in dynamixel_mark_velocity_confirmed");
+    }
+}
+
+/**
+ * Record whether a servo answered the latest telemetry read. Looks the servo up
+ * by ID, as dynamixel_mark_velocity_confirmed does.
+ */
+static void dynamixel_mark_answering(u8 dxl_id, bool answering) {
+    if (xSemaphoreTake(dxl_motors_mutex, portMAX_DELAY) == pdTRUE) {
+        for (u8 i = 0; i < dxl_motor_count; i++) {
+            if (dxl_motors[i].dxl_id == dxl_id) {
+                dxl_motors[i].answering = answering;
+                break;
+            }
+        }
+        xSemaphoreGive(dxl_motors_mutex);
+    } else {
+        warning("failed to take dxl_motors_mutex in dynamixel_mark_answering");
     }
 }
 
@@ -834,6 +928,7 @@ bool configureDynamixelServo(u8 dxl_id, u32 min_pos, u32 max_pos, u32 profile_ve
         entry->profile_velocity = profile_velocity;          // Retained for re-init after a power cycle
         entry->is_configured = true;
         entry->velocity_confirmed = false; // Set below, once the servo reads it back
+        entry->answering = false;
         dxl_motor_count++;
 
         result = true;
@@ -1127,7 +1222,144 @@ static void dynamixel_reinitialize_all(void) {
         return;
     }
 
+    if (dxl_frame_timed_out) {
+        info("not enabling Dynamixel torque after power restore: frames from the controller have stopped");
+        return;
+    }
+
     dynamixel_set_torque_all(true);
+}
+
+/**
+ * Bring back a servo that has started answering again after dropping off the
+ * bus. A Dynamixel that lost power returns torque-off with its Profile Velocity
+ * at the factory default, so re-apply and confirm its settings as configuration
+ * does, then give it torque if the creature is meant to be moving. Runs on the
+ * Dynamixel task, which owns the bus.
+ */
+static void dynamixel_recover_servo(u8 dxl_id) {
+    u32 velocity = 0;
+    bool found = false;
+
+    if (xSemaphoreTake(dxl_motors_mutex, portMAX_DELAY) == pdTRUE) {
+        for (u8 i = 0; i < dxl_motor_count; i++) {
+            if (dxl_motors[i].dxl_id == dxl_id) {
+                velocity = dxl_motors[i].profile_velocity;
+                found = true;
+                break;
+            }
+        }
+        xSemaphoreGive(dxl_motors_mutex);
+    }
+
+    if (!found) {
+        return;
+    }
+
+    info("Dynamixel %u is answering again, re-applying its settings", dxl_id);
+
+    const bool confirmed = dynamixel_apply_profile_velocity(dxl_id, velocity);
+    dynamixel_mark_velocity_confirmed(dxl_id, confirmed);
+
+    // It answered the telemetry read, so it stays marked as answering even if
+    // the settings didn't take. Otherwise every read would retry this.
+    dynamixel_mark_answering(dxl_id, true);
+
+    if (!dynamixel_apply_led(dxl_id, confirmed)) {
+        warning("Dynamixel %u status light may not match its verification state", dxl_id);
+    }
+
+    // The same conditions as everywhere else torque comes on: settings
+    // confirmed, frames flowing, and no emergency stop.
+    const bool want_torque = confirmed && controller_safe_to_run && has_first_frame_been_received &&
+                             !dxl_frame_timed_out && !is_emergency_stop_active();
+
+    if (!confirmed) {
+        error("leaving Dynamixel %u torque-off: its Profile Velocity was not confirmed", dxl_id);
+    }
+
+    if (!dynamixel_apply_torque(dxl_id, want_torque)) {
+        error("Dynamixel %u recovered, but its torque %s could not be confirmed", dxl_id,
+              want_torque ? "enable" : "disable");
+    } else {
+        info("Dynamixel %u recovered, torque %s", dxl_id, want_torque ? "on" : "off");
+    }
+}
+
+/**
+ * Compare each servo's answer to a telemetry read with what it did last time.
+ * A servo that stops answering is logged; one that starts answering again is
+ * re-initialized.
+ */
+static void dynamixel_track_answering(const u8 *ids, u8 id_count, const dxl_sync_status_result_t *results,
+                                      u8 result_count) {
+    for (u8 i = 0; i < id_count; i++) {
+        bool answered = false;
+        for (u8 j = 0; j < result_count; j++) {
+            if (results[j].id == ids[i] && results[j].valid) {
+                answered = true;
+                break;
+            }
+        }
+
+        bool was_answering = answered;
+        if (xSemaphoreTake(dxl_motors_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            for (u8 k = 0; k < dxl_motor_count; k++) {
+                if (dxl_motors[k].dxl_id == ids[i]) {
+                    was_answering = dxl_motors[k].answering;
+                    break;
+                }
+            }
+            xSemaphoreGive(dxl_motors_mutex);
+        }
+
+        if (was_answering && !answered) {
+            dynamixel_mark_answering(ids[i], false);
+            warning("Dynamixel %u stopped answering", ids[i]);
+        } else if (!was_answering && answered) {
+            dynamixel_recover_servo(ids[i]);
+        }
+    }
+}
+
+/**
+ * Release torque when the controller stops sending frames but stays connected,
+ * and take it back when frames resume. Runs on the Dynamixel task.
+ *
+ * Any POS frame counts, including ones dropped as not yet safe to run: what
+ * matters is whether the controller is still alive.
+ *
+ * @param now the current tick count
+ */
+static void dynamixel_check_frame_timeout(TickType_t now) {
+    static u64 last_frame_count = 0;
+    static TickType_t last_frame_tick = 0;
+
+    const u64 frame_count = position_messages_processed;
+
+    if (frame_count != last_frame_count) {
+        last_frame_count = frame_count;
+        last_frame_tick = now;
+
+        if (dxl_frame_timed_out) {
+            dxl_frame_timed_out = false;
+
+            if (is_emergency_stop_active()) {
+                error("frames resumed, but not enabling Dynamixel torque: emergency stop is active");
+            } else {
+                info("frames from the controller resumed, enabling Dynamixel torque");
+                dynamixel_set_torque_all(true);
+            }
+        }
+        return;
+    }
+
+    if (!dxl_frame_timed_out && has_first_frame_been_received &&
+        (TickType_t)(now - last_frame_tick) >= pdMS_TO_TICKS(DXL_FRAME_TIMEOUT_MS)) {
+        dxl_frame_timed_out = true;
+        warning("no frames from the controller for %u ms, releasing Dynamixel torque", DXL_FRAME_TIMEOUT_MS);
+        dynamixel_set_torque_all(false);
+    }
 }
 
 portTASK_FUNCTION(dynamixel_controller_task, pvParameters) {
@@ -1206,6 +1438,8 @@ portTASK_FUNCTION(dynamixel_controller_task, pvParameters) {
                 dynamixel_reinitialize_all();
             }
 
+            dynamixel_check_frame_timeout(wake_time);
+
             // Build position array under mutex
             if (xSemaphoreTake(dxl_motors_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 count = dxl_motor_count;
@@ -1235,6 +1469,7 @@ portTASK_FUNCTION(dynamixel_controller_task, pvParameters) {
                 }
 
                 dynamixel_send_sensor_report(sync_ids, count, sync_results, (res == DXL_OK) ? result_count : 0);
+                dynamixel_track_answering(sync_ids, count, sync_results, (res == DXL_OK) ? result_count : 0);
             }
 
             // Periodic tally so a stalled telemetry path is visible from here

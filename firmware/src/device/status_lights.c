@@ -13,7 +13,6 @@
 
 #include "types.h"
 
-
 /*
  *
  * Status Light Order:
@@ -28,7 +27,6 @@
  *  1..n = Each servo after that
  */
 
-
 volatile TaskHandle_t debug_blinker_task_handle;
 
 volatile u64 position_messages_processed = 0UL;
@@ -40,20 +38,23 @@ volatile u64 usb_serial_messages_sent = 0UL;
 volatile u64 usb_serial_messages_received = 0UL;
 volatile u64 number_of_pwm_wraps = 0UL;
 
-
 u8 logic_board_state_machine;
+#if CC_HAS_PWM_SERVOS
 u8 servo_lights_state_machine;
-#ifdef CC_VER4
+#endif
+#if CC_HAS_DYNAMIXEL
 u8 dynamixel_lights_state_machine;
 #endif
 
 TaskHandle_t status_lights_task_handle;
 extern enum FirmwareState controller_firmware_state;
 
+#if CC_HAS_PWM_SERVOS
 // Get access to the motor map from the controller
 extern MotorMap motor_map[MOTOR_MAP_SIZE];
+#endif
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 extern DynamixelMotorEntry dxl_motors[MAX_DYNAMIXEL_SERVOS];
 extern u8 dxl_motor_count;
 #endif
@@ -62,45 +63,44 @@ void put_pixel(u32 pixel_grb, u8 state_machine) {
     pio_sm_put_blocking(STATUS_LIGHTS_PIO, state_machine, pixel_grb << 8u);
 }
 
-
 void status_lights_init() {
 
-#ifdef CC_VER4
-    /* The Dynamixel status LED chain lives on GPIO 34, which is outside the
-       default 0-31 PIO window. Switch this PIO instance to the 16-47 window
+#ifdef STATUS_LIGHTS_PIO_GPIO_BASE
+    /* On HW4 the Dynamixel status LED chain lives on GPIO 34, which is outside
+       the default 0-31 PIO window. Switch this PIO instance to the 16-47 window
        before loading any program (the SDK requires this be set first). The
        logic-board (pin 30) and servo (pin 31) chains still fall inside the
        window so they keep working. */
-    pio_set_gpio_base(STATUS_LIGHTS_PIO, 16);
+    pio_set_gpio_base(STATUS_LIGHTS_PIO, STATUS_LIGHTS_PIO_GPIO_BASE);
 #endif
 
     uint offset = pio_add_program(STATUS_LIGHTS_PIO, &ws2812_program);
 
     logic_board_state_machine = pio_claim_unused_sm(STATUS_LIGHTS_PIO, true);
     debug("logic board status lights state machine: %u", logic_board_state_machine);
-    ws2812_program_init(STATUS_LIGHTS_PIO, logic_board_state_machine, offset, STATUS_LIGHTS_LOGIC_BOARD_PIN, 800000, STATUS_LIGHTS_LOGIC_BOARD_IS_RGBW);
+    ws2812_program_init(STATUS_LIGHTS_PIO, logic_board_state_machine, offset, STATUS_LIGHTS_LOGIC_BOARD_PIN, 800000,
+                        STATUS_LIGHTS_LOGIC_BOARD_IS_RGBW);
 
+#if CC_HAS_PWM_SERVOS
     servo_lights_state_machine = pio_claim_unused_sm(STATUS_LIGHTS_PIO, true);
     debug("servo status lights state machine: %u", servo_lights_state_machine);
-    ws2812_program_init(STATUS_LIGHTS_PIO, servo_lights_state_machine, offset, STATUS_LIGHTS_SERVOS_PIN, 800000, STATUS_LIGHTS_SERVOS_IS_RGBW);
+    ws2812_program_init(STATUS_LIGHTS_PIO, servo_lights_state_machine, offset, STATUS_LIGHTS_SERVOS_PIN, 800000,
+                        STATUS_LIGHTS_SERVOS_IS_RGBW);
+#endif
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     dynamixel_lights_state_machine = pio_claim_unused_sm(STATUS_LIGHTS_PIO, true);
     debug("dynamixel status lights state machine: %u", dynamixel_lights_state_machine);
     ws2812_program_init(STATUS_LIGHTS_PIO, dynamixel_lights_state_machine, offset, STATUS_LIGHTS_DYNAMIXEL_PIN, 800000,
                         STATUS_LIGHTS_DYNAMIXEL_IS_RGBW);
 #endif
-
 }
 
 void status_lights_start() {
 
     debug("starting the status lights");
-    xTaskCreate(status_lights_task,
-                "status_lights_task",
-                1024,
-                NULL,
-                1,                      // Low priority
+    xTaskCreate(status_lights_task, "status_lights_task", 1024, NULL,
+                1, // Low priority
                 &status_lights_task_handle);
 }
 
@@ -108,12 +108,12 @@ void status_lights_start() {
 portTASK_FUNCTION(status_lights_task, pvParameters) {
 
     // Pre-compute the fixed colors for system states at initialization
-    hsv_t idle_color =                  {184.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};     // Like a cyan
-    hsv_t configuring_color =           {64.0,  1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};     // Yellowish
-    hsv_t running_color =               {127.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};     // Green
-    hsv_t running_but_no_data_color =   {241.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};     // Blue
-    hsv_t error_color =                 {0.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};       // Red
-    hsv_t off_color =                   {0.0, 0.0, 0.0};                                                // Off
+    hsv_t idle_color = {184.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};                // Like a cyan
+    hsv_t configuring_color = {64.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};          // Yellowish
+    hsv_t running_color = {127.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};             // Green
+    hsv_t running_but_no_data_color = {241.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS}; // Blue
+    hsv_t error_color = {0.0, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS};                 // Red
+    hsv_t off_color = {0.0, 0.0, 0.0};                                                            // Off
 
     // Pre-compute these system status colors at startup
     u32 systemStatusIdleColor = hsv_to_urgb(idle_color);
@@ -148,11 +148,13 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
     u16 oldRunningLightHue = convertRange(get_rand_32(), 0, UINT32_MAX, 1000, 360 * 100);
     u8 runningLightFadeStep = 0;
 
+#if CC_HAS_PWM_SERVOS
     u32 motorLightColor[MOTOR_MAP_SIZE] = {0};
     u64 lastServoFrame[MOTOR_MAP_SIZE] = {0};
     u16 currentLightState[MOTOR_MAP_SIZE] = {0};
+#endif
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
     /* Dynamixel chain state. Index N corresponds to the Nth-lowest configured
        Dynamixel ID — the ID-to-slot mapping is recomputed each frame from a
        snapshot of dxl_motors[], so re-configuring the servo set just shifts
@@ -188,9 +190,9 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
             statusLightColor = systemStatusIdleColor;
         } else if (controller_firmware_state == configuring) {
             statusLightColor = systemStatusConfiguringColor;
-        } else if(controller_firmware_state == errored_out) {
+        } else if (controller_firmware_state == errored_out) {
             statusLightColor = systemStatusErrorColor;
-        } else if(controller_firmware_state == running) {
+        } else if (controller_firmware_state == running) {
 
             /*
              * The running state is a bit more complex. There's two things we could show. Either we're
@@ -230,17 +232,11 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
         /*
          * The second light is an "is running" light, so let's smoothly fade between random colors
          */
-        runningLightColor = interpolate_hue_to_urgb(
-                oldRunningLightHue,
-                currentRunningLightHue,
-                STATUS_LIGHTS_RUNNING_FRAME_CHANGE,
-                runningLightFadeStep++,
-                1.0,
-                STATUS_LIGHTS_RUNNING_BRIGHTNESS
-        );
+        runningLightColor =
+            interpolate_hue_to_urgb(oldRunningLightHue, currentRunningLightHue, STATUS_LIGHTS_RUNNING_FRAME_CHANGE,
+                                    runningLightFadeStep++, 1.0, STATUS_LIGHTS_RUNNING_BRIGHTNESS);
 
-        if(runningLightFadeStep >= STATUS_LIGHTS_RUNNING_FRAME_CHANGE)
-        {
+        if (runningLightFadeStep >= STATUS_LIGHTS_RUNNING_FRAME_CHANGE) {
             oldRunningLightHue = currentRunningLightHue;
             currentRunningLightHue = (u16)(get_next_random_color(currentRunningLightHue / 36000.0) * 36000);
             runningLightFadeStep = 0;
@@ -249,8 +245,7 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
         /*
          * The third light is a "have I seen stuff on the USB lately" light
          */
-        if((usb_serial_characters_received > lastUSBCharacter))
-        {
+        if ((usb_serial_characters_received > lastUSBCharacter)) {
             usbLightHue = get_next_rainbow_color(usbLightHue);
             usbLightColor = hsv_to_urgb((hsv_t){usbLightHue, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS});
         } else {
@@ -261,8 +256,7 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
         /*
          * The fourth light is a "have I seen stuff on the UART lately" light
          */
-        if((uart_characters_received > lastUARTCharacter))
-        {
+        if ((uart_characters_received > lastUARTCharacter)) {
             uartLightHue = get_next_rainbow_color(uartLightHue);
             uartLightColor = hsv_to_urgb((hsv_t){uartLightHue, 1.0, STATUS_LIGHTS_SYSTEM_STATE_STATUS_BRIGHTNESS});
         } else {
@@ -270,7 +264,7 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
         }
         lastUARTCharacter = uart_characters_received;
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
         /*
          * Dynamixel chain: lowest configured ID → LED 0, next → LED 1, ...
          * Take an unlocked snapshot of the dxl_motors[] entries, matching the
@@ -315,12 +309,10 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
                    the slot stays dark unless a servo gets configured here. */
                 if (frame < STATUS_LIGHTS_MOTOR_OFF_FRAMES) {
                     u8 brightness =
-                            STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS -
-                            (u8)convertRange(frame, 0, STATUS_LIGHTS_MOTOR_OFF_FRAMES, 0,
-                                             STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS);
+                        STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS - (u8)convertRange(frame, 0, STATUS_LIGHTS_MOTOR_OFF_FRAMES,
+                                                                              0, STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS);
                     double hue = (360.0 / STATUS_LIGHTS_DYNAMIXEL_COUNT) * slot;
-                    dxlLightColor[slot] =
-                            hsv_to_urgb((hsv_t){hue, 1.0, (double)brightness / UCHAR_MAX});
+                    dxlLightColor[slot] = hsv_to_urgb((hsv_t){hue, 1.0, (double)brightness / UCHAR_MAX});
                 } else {
                     dxlLightColor[slot] = 0;
                 }
@@ -341,14 +333,14 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
                 u8 brightness = convertRange(frame - lastDxlFrame[slot], 0, STATUS_LIGHTS_MOTOR_OFF_FRAMES, 0,
                                              STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS);
                 brightness = STATUS_LIGHTS_DYNAMIXEL_BRIGHTNESS - brightness;
-                dxlLightColor[slot] = hsv_to_urgb(
-                        (hsv_t){(double)hue / 100.0, 1.0, (double)brightness / UCHAR_MAX});
+                dxlLightColor[slot] = hsv_to_urgb((hsv_t){(double)hue / 100.0, 1.0, (double)brightness / UCHAR_MAX});
             } else {
                 dxlLightColor[slot] = 0;
             }
         }
 #endif
 
+#if CC_HAS_PWM_SERVOS
         /*
          * The rest of the lights are the status of the motors
          */
@@ -369,49 +361,45 @@ portTASK_FUNCTION(status_lights_task, pvParameters) {
             if (lastServoFrame[currentServo] + STATUS_LIGHTS_MOTOR_OFF_FRAMES > frame) {
 
                 // Convert the position to a hue
-                u16 hue = convertRange(currentPosition,
-                                       minPosition,
-                                       maxPosition,
-                                       0,              // 0 is red
-                                       23300);         // 233 * 100 (233 is blue)
+                u16 hue = convertRange(currentPosition, minPosition, maxPosition,
+                                       0,      // 0 is red
+                                       23300); // 233 * 100 (233 is blue)
 
                 // Dim slowly until we've hit the limit for when we'd turn off
-                u8 brightness = convertRange(frame - lastServoFrame[currentServo],
-                                             0,
-                                             STATUS_LIGHTS_MOTOR_OFF_FRAMES,
-                                             0,
+                u8 brightness = convertRange(frame - lastServoFrame[currentServo], 0, STATUS_LIGHTS_MOTOR_OFF_FRAMES, 0,
                                              STATUS_LIGHTS_SERVOS_BRIGHTNESS);
                 brightness = STATUS_LIGHTS_SERVOS_BRIGHTNESS - brightness;
 
                 // Convert directly to RGB using the optimized function
-                motorLightColor[currentServo] = hsv_to_urgb((hsv_t){
-                        (double)hue / 100.0,
-                        1.0,
-                        (double)brightness / UCHAR_MAX
-                });
+                motorLightColor[currentServo] =
+                    hsv_to_urgb((hsv_t){(double)hue / 100.0, 1.0, (double)brightness / UCHAR_MAX});
 
             } else {
                 // Just turn off
                 motorLightColor[currentServo] = 0;
             }
         }
+#endif
 
         // Now write out the colors of the lights in one big chunk
         put_pixel(statusLightColor, logic_board_state_machine);
         put_pixel(runningLightColor, logic_board_state_machine);
         put_pixel(usbLightColor, logic_board_state_machine);
         put_pixel(uartLightColor, logic_board_state_machine);
-;
+        ;
+#if CC_HAS_PWM_SERVOS
         // Dump out the lights to the various modules
-        for(u8 i = 0; i < MOTOR_MAP_SIZE; i++) {
-            if(i < CONTROLLER_MOTORS_PER_MODULE) {
+        for (u8 i = 0; i < MOTOR_MAP_SIZE; i++) {
+            if (i < CONTROLLER_MOTORS_PER_MODULE) {
                 put_pixel(motorLightColor[i], servo_lights_state_machine);
             } else {
-                warning("attempting to write to servo light %d, but only %d are available", i, CONTROLLER_MOTORS_PER_MODULE);
+                warning("attempting to write to servo light %d, but only %d are available", i,
+                        CONTROLLER_MOTORS_PER_MODULE);
             }
         }
+#endif
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
         for (u8 i = 0; i < STATUS_LIGHTS_DYNAMIXEL_COUNT; i++) {
             put_pixel(dxlLightColor[i], dynamixel_lights_state_machine);
         }

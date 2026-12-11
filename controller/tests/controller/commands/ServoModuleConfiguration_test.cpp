@@ -21,7 +21,7 @@ using creatures::creature::motor_type;
 
 // Verifies that the controller only sends a motor type to firmware that can
 // actually drive it. Dynamixel support arrived in firmware version 4 (HW4);
-// version 3 (HW3) is standard-servo only.
+// version 3 (HW3) is standard-servo only, and version 5 (HW5) is Dynamixel only.
 class ServoModuleConfigurationTest : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -83,6 +83,37 @@ TEST_F(ServoModuleConfigurationTest, RejectsMixedConfigOnVersion3) {
 
     creatures::commands::ServoModuleConfiguration config(logger);
     auto result = config.getServoConfigurations(controller, UARTDevice::A, 3);
+
+    EXPECT_FALSE(result.isSuccess());
+}
+
+// HW5 (version 5) is Dynamixel only: it has no standard servo outputs.
+TEST_F(ServoModuleConfigurationTest, AcceptsDynamixelOnVersion5) {
+    addServo("neck", 1, motor_type::dynamixel);
+
+    creatures::commands::ServoModuleConfiguration config(logger);
+    auto result = config.getServoConfigurations(controller, UARTDevice::A, 5);
+
+    ASSERT_TRUE(result.isSuccess());
+    EXPECT_NE(config.toMessage().find("DYNAMIXEL"), std::string::npos);
+}
+
+TEST_F(ServoModuleConfigurationTest, RejectsStandardServoOnVersion5) {
+    addServo("jaw", 0, motor_type::servo);
+
+    creatures::commands::ServoModuleConfiguration config(logger);
+    auto result = config.getServoConfigurations(controller, UARTDevice::A, 5);
+
+    ASSERT_FALSE(result.isSuccess());
+    EXPECT_EQ(result.getError()->getErrorType(), creatures::ControllerError::IncompatibleHardware);
+}
+
+TEST_F(ServoModuleConfigurationTest, RejectsMixedConfigOnVersion5) {
+    addServo("jaw", 0, motor_type::servo);
+    addServo("neck", 1, motor_type::dynamixel);
+
+    creatures::commands::ServoModuleConfiguration config(logger);
+    auto result = config.getServoConfigurations(controller, UARTDevice::A, 5);
 
     EXPECT_FALSE(result.isSuccess());
 }

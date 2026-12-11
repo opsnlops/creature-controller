@@ -14,18 +14,21 @@
 #include "watchdog/WatchdogGlobals.h"
 
 /*
- * This is the message from the firmware:
- *    0       1         2                   3                       4                   5
- * BSENSE	TEMP %.2f	VBUS %.3f %.3f %.3f	MP_IN %.3f %.3f %.3f	3V3 %.3f %.3f %.3f	5V %.3f %.3f
- %.3f
+ * This is the message from the firmware (tab separated):
+ *    0       1           2                     3                      4                    5
+ * BSENSE  TEMP %.2f  VBUS %.3f %.3f %.3f  MP_IN %.3f %.3f %.3f  3V3 %.3f %.3f %.3f  USB_IN %.3f %.3f %.3f
  *
- * board_temperature,
-                sensor_power_data[VBUS_SENSOR_SLOT].voltage,
-                sensor_power_data[VBUS_SENSOR_SLOT].current,
-                sensor_power_data[VBUS_SENSOR_SLOT].power,
+ * Each power field is a name followed by volts, amps and watts. HW3 and HW4
+ * send fields 2-4; HW5 adds USB_IN, the USB-C PD input that powers the board.
  */
 
 namespace creatures {
+
+namespace {
+// BSENSE, TEMP, then at least the three power fields every board sends
+constexpr std::size_t BOARD_SENSOR_MIN_TOKENS = 5;
+constexpr std::size_t BOARD_SENSOR_FIRST_POWER_TOKEN = 2;
+} // namespace
 
 BoardSensorHandler::BoardSensorHandler(
     std::shared_ptr<Logger> logger,
@@ -38,7 +41,7 @@ void BoardSensorHandler::handle(std::shared_ptr<Logger> handleLogger, const std:
 
     handleLogger->debug("received board sensor report");
 
-    if (tokens.size() < 5) {
+    if (tokens.size() < BOARD_SENSOR_MIN_TOKENS) {
         handleLogger->error("Invalid number of tokens in a board sensor message message: {}", tokens.size());
         return;
     }
@@ -61,12 +64,13 @@ void BoardSensorHandler::handle(std::shared_ptr<Logger> handleLogger, const std:
         {"board_temperature", boardTemperature},
     };
 
-    // This is fine
-    for (int i = 2; i < 5; i++) {
-        auto sensorReport = tokens[i];
+    payloadJson["power_reports"] = json::array();
+
+    for (std::size_t i = BOARD_SENSOR_FIRST_POWER_TOKEN; i < tokens.size(); i++) {
+        const auto &sensorReport = tokens[i];
         split = splitString(sensorReport);
         if (split.size() != 4) {
-            handleLogger->warn("expected five tokens in a motor report, got: {}", sensorReport);
+            handleLogger->warn("expected four values in a power sensor report, got: {}", sensorReport);
             continue;
         }
 
@@ -78,6 +82,8 @@ void BoardSensorHandler::handle(std::shared_ptr<Logger> handleLogger, const std:
             sensorName = "motor_power_in";
         } else if (split[0] == "3V3") {
             sensorName = "3v3";
+        } else if (split[0] == "USB_IN") {
+            sensorName = "usb_in";
         } else {
             handleLogger->warn("Unknown sensor name: {}", split[0]);
             continue;

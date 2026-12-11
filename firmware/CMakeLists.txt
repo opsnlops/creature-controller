@@ -29,10 +29,21 @@ else()
 endif()
 
 foreach(_hw_version IN LISTS HARDWARE_VERSIONS)
-    if (NOT _hw_version MATCHES "^[234]$")
-        message(FATAL_ERROR "Unsupported HARDWARE_VERSION '${_hw_version}' (expected 2, 3, or 4)")
+    if (NOT _hw_version MATCHES "^[2345]$")
+        message(FATAL_ERROR "Unsupported HARDWARE_VERSION '${_hw_version}' (expected 2, 3, 4, or 5)")
     endif()
 endforeach()
+
+# HW5 (the Smart Controller, rev E) is an RP2350A board; HW2-4 are RP2350B. The
+# chip variant is set by the board header and applies to the whole SDK build, so
+# HW5 always gets a configuration of its own (HARDWARE_VERSION=5) and is never
+# part of the default build-everything list above.
+if ("5" IN_LIST HARDWARE_VERSIONS)
+    list(LENGTH HARDWARE_VERSIONS _hw_version_count)
+    if (_hw_version_count GREATER 1)
+        message(FATAL_ERROR "HARDWARE_VERSION 5 (RP2350A) can't share a configuration with versions 2-4 (RP2350B); configure it on its own")
+    endif()
+endif()
 
 
 
@@ -44,13 +55,20 @@ if (NOT PICO_PLATFORM AND NOT DEFINED ENV{PICO_PLATFORM})
 endif()
 add_compile_definitions(PICO_PLATFORM=${PICO_PLATFORM})
 
-# This firmware targets a custom RP2350B-based board. Tell the SDK that by
-# pointing PICO_BOARD at our local board header (boards/creature_controller.h),
-# which sets PICO_RP2350A=0. That gives us NUM_BANK0_GPIOS=48 and the right
-# default for PICO_PIO_USE_GPIO_BASE so PIO state machines can actually drive
-# pins above 31 (e.g. the HW4 Dynamixel status LED chain on GPIO 34).
+# HW2-4 are custom RP2350B-based boards. Tell the SDK that by pointing
+# PICO_BOARD at our local board header (boards/creature_controller.h), which
+# sets PICO_RP2350A=0. That gives us NUM_BANK0_GPIOS=48 and the right default
+# for PICO_PIO_USE_GPIO_BASE so PIO state machines can actually drive pins above
+# 31 (e.g. the HW4 Dynamixel status LED chain on GPIO 34).
+#
+# HW5 is an RP2350A board with 16 MB of flash and a UART console, described by
+# boards/creature_controller_hw5.h.
 list(APPEND PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
-set(PICO_BOARD creature_controller)
+if ("5" IN_LIST HARDWARE_VERSIONS)
+    set(PICO_BOARD creature_controller_hw5)
+else()
+    set(PICO_BOARD creature_controller)
+endif()
 
 # Pull in the Pico SDK
 include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
@@ -79,7 +97,7 @@ endif()
 message("Building for platform ${PICO_PLATFORM}")
 
 project(creature-firmware
-        VERSION "4.3.4"
+        VERSION "5.0.0"
         DESCRIPTION "Pi Pico Firmwares for April's Creatures"
         HOMEPAGE_URL https://github.com/opsnlops/creature-controller/firmware
         LANGUAGES C CXX ASM)
@@ -267,7 +285,7 @@ set(DYNAMIXEL_SOURCES
         src/dynamixel/dynamixel_servo.c
 )
 
-# The controller pulls in the Dynamixel stack only on v4 hardware. This is
+# The controller pulls in the Dynamixel stack only on v4 and v5 hardware. This is
 # applied per-version inside the firmware-creation loop below, so it cannot be
 # appended to the shared source list here.
 
@@ -308,12 +326,19 @@ function(create_firmware TARGET_NAME HW_VERSION ADDITIONAL_SOURCES ADDITIONAL_LI
     # add_compile_definitions(); making them per-target is what lets all
     # versions coexist in a single CMake configuration. The semantics are
     # identical to before: v4 hardware is a superset of v3.
+    #
+    # v5 is NOT a superset of v3 (no PWM servos, no servo power pins), so it
+    # defines CC_VER5 alone. Code checks what a board can do through the
+    # CC_HAS_* capability macros in src/controller/config.h rather than
+    # through the version defines.
     if (HW_VERSION STREQUAL "2")
         target_compile_definitions(${TARGET_NAME} PRIVATE CC_VER2=1)
     elseif (HW_VERSION STREQUAL "3")
         target_compile_definitions(${TARGET_NAME} PRIVATE CC_VER3=1)
     elseif (HW_VERSION STREQUAL "4")
         target_compile_definitions(${TARGET_NAME} PRIVATE CC_VER4=1 CC_VER3=1)
+    elseif (HW_VERSION STREQUAL "5")
+        target_compile_definitions(${TARGET_NAME} PRIVATE CC_VER5=1)
     else()
         message(FATAL_ERROR "create_firmware: unsupported HW_VERSION '${HW_VERSION}'")
     endif()
@@ -343,9 +368,9 @@ endfunction()
 # Create the full set of firmware targets for every requested hardware version.
 foreach(V IN LISTS HARDWARE_VERSIONS)
 
-    # The controller pulls in the Dynamixel stack only on v4 hardware.
+    # The controller pulls in the Dynamixel stack only on v4 and v5 hardware.
     set(CONTROLLER_SOURCES_FOR_VERSION ${CONTROLLER_ADDITIONAL_SOURCES})
-    if (V STREQUAL "4")
+    if (V STREQUAL "4" OR V STREQUAL "5")
         list(APPEND CONTROLLER_SOURCES_FOR_VERSION ${DYNAMIXEL_SOURCES})
     endif()
 
@@ -374,3 +399,30 @@ foreach(V IN LISTS HARDWARE_VERSIONS)
     )
 
 endforeach()
+
+# HW5 PAC1954 step calibration (pac-cal). A bare SDK program with USB stdio
+# and no FreeRTOS: it only steps the pixels and the CPU load and reads the
+# PAC1954.
+if ("5" IN_LIST HARDWARE_VERSIONS)
+    set(PAC_CAL_TARGET "pac-cal-${PICO_PLATFORM}-hw5")
+    add_executable(${PAC_CAL_TARGET}
+            src/pac_cal/main.c
+            src/pac_cal/pac_cal_config.h
+    )
+    target_compile_definitions(${PAC_CAL_TARGET} PRIVATE CC_VER5=1)
+    target_include_directories(${PAC_CAL_TARGET} PRIVATE
+            src/
+            generated/
+            ${CMAKE_BINARY_DIR}/generated/
+    )
+    pico_generate_pio_header(${PAC_CAL_TARGET} ${CMAKE_CURRENT_LIST_DIR}/src/device/ws2812.pio OUTPUT_DIR ${CMAKE_CURRENT_LIST_DIR}/generated)
+    target_link_libraries(${PAC_CAL_TARGET}
+            pico_stdlib
+            pico_multicore
+            hardware_i2c
+            hardware_pio
+    )
+    pico_enable_stdio_usb(${PAC_CAL_TARGET} 1)
+    pico_enable_stdio_uart(${PAC_CAL_TARGET} 0)
+    pico_add_extra_outputs(${PAC_CAL_TARGET})
+endif ()

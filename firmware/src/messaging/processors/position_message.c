@@ -6,7 +6,7 @@
 #include "messaging/messaging.h"
 #include "util/string_utils.h"
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
 #include "dynamixel/dynamixel_registers.h"
 #endif
 
@@ -50,7 +50,7 @@ bool handlePositionMessage(const GenericMessage *msg) {
 
         verbose("incoming position message: %s %s", position, value);
 
-#ifdef CC_VER4
+#if CC_HAS_DYNAMIXEL
         if (position[0] == 'D') {
             // Dynamixel: D<id> <position>
             if (position[1] == '\0') {
@@ -74,11 +74,16 @@ bool handlePositionMessage(const GenericMessage *msg) {
                 return false;
             }
         } else {
+#if CC_HAS_PWM_SERVOS
             // PWM: <pin> <microseconds>
             if (!requestServoPosition(position, stringToU16(value))) {
                 warning("rejecting POS frame: requestServoPosition(%s, %s) failed", position, value);
                 return false;
             }
+#else
+            warning("rejecting POS frame: token %d (%s) is a PWM servo, and this board has none", i, position);
+            return false;
+#endif
         }
 #else
         if (!requestServoPosition(position, stringToU16(value))) {

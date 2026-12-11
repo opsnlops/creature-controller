@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(creature-controller
-        VERSION "4.8.2"
+        VERSION "5.0.0"
         DESCRIPTION "April's Creature Workshop Controller"
         HOMEPAGE_URL https://github.com/opsnlops/creature-controller
         LANGUAGES C CXX)
@@ -539,6 +539,7 @@ add_executable(creature-controller-test
         tests/io/handlers/StatsMessage_test.cpp
         tests/string_utils_test.cpp
         tests/io/handlers/StatsHandler_test.cpp
+        tests/io/handlers/BoardSensorHandler_test.cpp
         tests/dmx/E131Server_test.cpp
         tests/mocks/creature/MockCreature.h
         tests/creature/Input_test.cpp
