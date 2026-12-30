@@ -42,6 +42,7 @@
 #include "io/MessageRouter.h"
 #include "logging/SpdlogLogger.h"
 #include "network/MdnsRecords.h"
+#include "sensors/HostSensorMonitor.h"
 #if CREATURE_HAS_AVAHI
 #include "creature/network/AvahiPublisher.h"
 #endif
@@ -489,6 +490,14 @@ int main(int argc, char **argv) {
         workerThreads.push_back(watchdogThread);
     } else {
         logger->warn("Hardware watchdog is DISABLED via command line flag");
+    }
+
+    // Report the host computer's own sensors (as opposed to the controller board's) to the server
+    if (config->isUsingServer()) {
+        auto hostSensorMonitor =
+            std::make_shared<creatures::sensors::HostSensorMonitor>(makeLogger("host-sensors"), websocketOutgoingQueue);
+        hostSensorMonitor->start();
+        workerThreads.push_back(hostSensorMonitor);
     }
 
     // Before we start sending pings, ask the controller to flush its buffer
