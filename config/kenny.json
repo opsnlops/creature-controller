@@ -28,6 +28,24 @@
     "12bdb96e-1abe-4044-b8a5-45f40f0a03ee",
     "4c9e3902-f43e-4d6e-b13f-2d3f6a0f813b"
   ],
+  "gaze": {
+    "pan": {
+      "input": "neck_rotate",
+      "degrees_at_min": -55.0,
+      "degrees_at_max": 55.0
+    },
+    "elevation": {
+      "input": "head_height",
+      "degrees_at_min": -25.0,
+      "degrees_at_max": 25.0
+    },
+    "cock": {
+      "input": "head_tilt",
+      "degrees_at_min": -20.0,
+      "degrees_at_max": 20.0,
+      "listening_amount": 0.4
+    }
+  },
   "motors": [
     {
       "type": "servo",
