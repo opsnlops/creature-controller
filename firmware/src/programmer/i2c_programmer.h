@@ -17,6 +17,8 @@ void programmer_program_i2c();
 void i2c_eeprom_write(i2c_inst_t *i2c, uint8_t eeprom_addr, uint16_t mem_addr, const u8 *data, size_t len);
 void print_eeprom_contents(const u8 *data, size_t len);
 void i2c_eeprom_read(i2c_inst_t *i2c, uint8_t eeprom_addr, uint16_t mem_addr, u8 *data, size_t len);
+bool i2c_eeprom_read_timeout(i2c_inst_t *i2c, uint8_t eeprom_addr, uint16_t mem_addr, u8 *data, size_t len,
+                             u32 timeout_us);
 bool verify_eeprom_data(i2c_inst_t *i2c, uint8_t eeprom_addr, const u8 *expected_data, size_t len, char *result,
                         size_t result_len);
 bool write_incoming_buffer_to_eeprom();

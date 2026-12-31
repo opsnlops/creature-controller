@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include <FreeRTOS.h>
+#include <queue.h>
 #include <task.h>
 
 #include <hardware/gpio.h>
@@ -16,6 +17,7 @@
 #include "tusb.h"
 
 #include "config.h"
+#include "controller/config.h"
 #include "i2c_programmer.h"
 #include "logging/logging.h"
 #include "shell.h"
@@ -36,6 +38,21 @@ extern u32 requestBufferIndex;
 
 extern enum ProgrammerState programmer_state;
 extern u32 program_size;
+
+// Notification bits sent to the shell task
+#define SHELL_NOTIFY_DUMP (1UL << 0)
+#define SHELL_NOTIFY_ABORT (1UL << 1)
+
+// Dump output, drained into CDC by shell_drain_output() from the USB timer
+// (created once, on the first connection, and kept for the life of the firmware)
+static QueueHandle_t dump_output_queue = NULL;
+
+// The requested dump range. Written before the shell task is notified.
+static u16 dump_start = 0;
+static u32 dump_length = 0;
+
+static void dump_eeprom(void);
+static bool parse_dump_range(const char *args, u16 *start, u32 *length, char *error, size_t error_len);
 
 void handle_shell_command(u8 *buffer) {
 
@@ -86,8 +103,10 @@ void handle_shell_command(u8 *buffer) {
         const char *help_text0 =
             "\nI - Info in machine-readable format\nB - Burn\nV - Verify\nP - Print incoming data buffer";
         const char *help_text1 = "R - Reboot\nL##### - Load # bytes\n<ESC> - Reset Request Buffer\nH - Help";
+        const char *help_text2 = "D[start[,length]] - Dump EEPROM as hex (whole chip by default, <ESC> aborts)";
         send_response(help_text0);
         send_response(help_text1);
+        send_response(help_text2);
 
         char help_buffer[OUTGOING_RESPONSE_BUFFER_SIZE];
 
@@ -182,6 +201,36 @@ void handle_shell_command(u8 *buffer) {
         reset_request_buffer();
         break;
 
+    case 'D': {
+        char range_error[OUTGOING_RESPONSE_BUFFER_SIZE];
+        u16 start;
+        u32 length;
+
+        if (!parse_dump_range((const char *)buffer + 1, &start, &length, range_error, sizeof(range_error))) {
+            warning("bad dump range: %s", buffer);
+            send_response(range_error);
+            reset_request_buffer();
+            break;
+        }
+
+        if (shell_task_handle == NULL || dump_output_queue == NULL) {
+            warning("dump requested with no shell task running");
+            send_response("ERR Shell is not running");
+            reset_request_buffer();
+            break;
+        }
+
+        info("dumping %lu bytes of the EEPROM from 0x%04X", length, start);
+
+        // The shell task does the I2C work so we don't stall the USB stack
+        dump_start = start;
+        dump_length = length;
+        programmer_state = DUMPING;
+        xTaskNotify(shell_task_handle, SHELL_NOTIFY_DUMP, eSetBits);
+        reset_request_buffer();
+        break;
+    }
+
         //        case 'D':
         //            info("loading data...");
         //
@@ -255,6 +304,14 @@ void terminate_shell() {
     reset_request_buffer();
     reset_incoming_buffer();
 
+    // Drop any half-finished dump; there's nobody left to read it
+    if (dump_output_queue != NULL) {
+        xQueueReset(dump_output_queue);
+    }
+    if (programmer_state == DUMPING) {
+        programmer_state = IDLE;
+    }
+
     if (shell_task_handle != NULL) {
         vTaskDelete(shell_task_handle);
         shell_task_handle = NULL;
@@ -274,6 +331,12 @@ void launch_shell() {
     // Clean up the buffers
     reset_request_buffer();
     reset_incoming_buffer();
+
+    if (dump_output_queue == NULL) {
+        dump_output_queue = xQueueCreate(DUMP_OUTPUT_QUEUE_LENGTH, DUMP_LINE_BUFFER_SIZE);
+        configASSERT(dump_output_queue != NULL);
+    }
+    xQueueReset(dump_output_queue);
 
     xTaskCreate(shell_task, "shell_task", configMINIMAL_STACK_SIZE + 256, NULL, 1, &shell_task_handle);
     info("shell task launched");
@@ -330,11 +393,192 @@ portTASK_FUNCTION(shell_task, pvParameters) {
     reset_incoming_buffer();
     reset_request_buffer();
 
-    // Not a lot to do right now
+    u32 notification;
+
     for (EVER) {
-        vTaskDelay(pdMS_TO_TICKS(5000));
-        debug("shell active. incomingBufferIndex: %lu, requestBufferIndex %lu", incomingBufferIndex,
-              requestBufferIndex);
+        if (xTaskNotifyWait(0, ULONG_MAX, &notification, pdMS_TO_TICKS(SHELL_IDLE_WAKE_MS)) == pdTRUE) {
+            if (notification & SHELL_NOTIFY_DUMP) {
+                dump_eeprom();
+            }
+        } else {
+            debug("shell active. incomingBufferIndex: %lu, requestBufferIndex %lu", incomingBufferIndex,
+                  requestBufferIndex);
+        }
+    }
+}
+
+/**
+ * Parse the arguments to the 'D' command: nothing (whole chip), "start", or
+ * "start,length". Numbers can be decimal or 0x-prefixed hex.
+ */
+static bool parse_dump_range(const char *args, u16 *start, u32 *length, char *error, size_t error_len) {
+
+    unsigned long parsed_start = 0;
+    unsigned long parsed_length = 0;
+    char *end = (char *)args;
+
+    if (*args != '\0') {
+        errno = 0;
+        parsed_start = strtoul(args, &end, 0);
+        if (errno != 0 || end == args) {
+            snprintf(error, error_len, "ERR Start address is not a number");
+            return false;
+        }
+    }
+
+    if (parsed_start >= EEPROM_TOTAL_SIZE) {
+        snprintf(error, error_len, "ERR Start 0x%04lX is past the end of the EEPROM (0x%04X bytes)", parsed_start,
+                 EEPROM_TOTAL_SIZE);
+        return false;
+    }
+
+    if (*end == ',') {
+        const char *length_text = end + 1;
+        errno = 0;
+        parsed_length = strtoul(length_text, &end, 0);
+        if (errno != 0 || end == length_text) {
+            snprintf(error, error_len, "ERR Length is not a number");
+            return false;
+        }
+        if (parsed_length == 0) {
+            snprintf(error, error_len, "ERR Length is zero");
+            return false;
+        }
+        if (parsed_length > EEPROM_TOTAL_SIZE - parsed_start) {
+            snprintf(error, error_len, "ERR Range runs past the end of the EEPROM (0x%04X bytes)", EEPROM_TOTAL_SIZE);
+            return false;
+        }
+    } else {
+        parsed_length = EEPROM_TOTAL_SIZE - parsed_start;
+    }
+
+    if (*end != '\0') {
+        snprintf(error, error_len, "ERR Unexpected characters: %s", end);
+        return false;
+    }
+
+    *start = (u16)parsed_start;
+    *length = (u32)parsed_length;
+    return true;
+}
+
+/**
+ * Queue one line of dump output for the USB timer to send. Blocks while the
+ * queue is full, which is what paces the dump to the host's read speed.
+ */
+static bool dump_enqueue(const char *line) {
+    if (xQueueSend(dump_output_queue, line, pdMS_TO_TICKS(DUMP_QUEUE_SEND_TIMEOUT_MS)) != pdTRUE) {
+        warning("dump output stalled; is the host still reading?");
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Read the requested range of the EEPROM and send it to the host as hex.
+ *
+ * Output looks like:
+ *
+ *   DUMP 0x0000 32768
+ *   0x0000: 00 08 00 00 ...   (DUMP_BYTES_PER_LINE bytes per line)
+ *   ...
+ *   OK Dumped 32768 bytes
+ *
+ * or an "ERR ..." line in place of the OK if the read fails or is aborted.
+ * Runs in the shell task, never in the USB context.
+ */
+static void dump_eeprom(void) {
+
+    // Static so the hex line doesn't eat the shell task's stack
+    static char line[DUMP_LINE_BUFFER_SIZE];
+    static u8 data[DUMP_BYTES_PER_LINE];
+
+    u32 notification;
+    u32 offset = 0;
+    bool ok = true;
+
+    // Forget any abort that arrived before this dump started
+    xTaskNotifyWait(0, SHELL_NOTIFY_ABORT, &notification, 0);
+
+    snprintf(line, sizeof(line), "DUMP 0x%04X %lu\n", dump_start, dump_length);
+    if (!dump_enqueue(line)) {
+        programmer_state = IDLE;
+        return;
+    }
+
+    while (offset < dump_length) {
+
+        // Did the host hit ESC?
+        if (xTaskNotifyWait(0, SHELL_NOTIFY_ABORT, &notification, 0) == pdTRUE && (notification & SHELL_NOTIFY_ABORT)) {
+            info("EEPROM dump aborted at 0x%04lX", dump_start + offset);
+            snprintf(line, sizeof(line), "ERR Dump aborted at 0x%04lX\n", dump_start + offset);
+            ok = false;
+            break;
+        }
+
+        u16 address = (u16)(dump_start + offset);
+        u32 remaining = dump_length - offset;
+        size_t chunk = remaining < DUMP_BYTES_PER_LINE ? remaining : DUMP_BYTES_PER_LINE;
+
+        if (!i2c_eeprom_read_timeout(PROGRAMMER_I2C_BUS, PROGRAMMER_I2C_ADDR, address, data, chunk,
+                                     DUMP_I2C_TIMEOUT_US)) {
+            snprintf(line, sizeof(line), "ERR I2C read failed at 0x%04X (no ACK from 0x%02X?)\n", address,
+                     PROGRAMMER_I2C_ADDR);
+            ok = false;
+            break;
+        }
+
+        int used = snprintf(line, sizeof(line), "0x%04X:", address);
+        for (size_t i = 0; i < chunk; i++) {
+            used += snprintf(line + used, sizeof(line) - used, " %02X", data[i]);
+        }
+        snprintf(line + used, sizeof(line) - used, "\n");
+
+        if (!dump_enqueue(line)) {
+            programmer_state = IDLE;
+            return;
+        }
+
+        offset += chunk;
+    }
+
+    if (ok) {
+        info("EEPROM dump complete: %lu bytes", dump_length);
+        snprintf(line, sizeof(line), "OK Dumped %lu bytes\n", dump_length);
+    }
+    dump_enqueue(line);
+
+    programmer_state = IDLE;
+}
+
+/**
+ * Move queued dump output into the CDC FIFO. Called from the USB timer
+ * callback right after tud_task(), so all TinyUSB access stays in one
+ * context. Only sends whole lines, and only as many as currently fit.
+ */
+void shell_drain_output() {
+
+    if (dump_output_queue == NULL || !tud_cdc_connected()) {
+        return;
+    }
+
+    char line[DUMP_LINE_BUFFER_SIZE];
+    bool sent = false;
+
+    while (xQueuePeek(dump_output_queue, line, 0) == pdTRUE) {
+        u32 length = strlen(line);
+        if (tud_cdc_write_available() < length) {
+            break; // Try again next tick once the host has caught up
+        }
+
+        xQueueReceive(dump_output_queue, line, 0);
+        tud_cdc_write(line, length);
+        sent = true;
+    }
+
+    if (sent) {
+        gpio_put(OUTGOING_LED_PIN, true);
+        tud_cdc_write_flush();
     }
 }
 
@@ -415,6 +659,14 @@ void tud_cdc_rx_cb(__attribute__((unused)) uint8_t itf) {
                     // Reset the request buffer to start fresh on next command
                     reset_request_buffer();
                 }
+            }
+            break;
+
+        case DUMPING:
+            // A dump is running; ESC stops it, anything else is ignored
+            if (ch == 0x1B && shell_task_handle != NULL) {
+                debug("Received ESC - aborting dump");
+                xTaskNotify(shell_task_handle, SHELL_NOTIFY_ABORT, eSetBits);
             }
             break;
 

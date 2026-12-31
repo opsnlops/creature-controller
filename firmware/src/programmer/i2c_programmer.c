@@ -158,6 +158,33 @@ void i2c_eeprom_read(i2c_inst_t *i2c, uint8_t eeprom_addr, uint16_t mem_addr, ui
     }
 }
 
+/**
+ * Read a block from the EEPROM, failing (rather than hanging) if the device
+ * NAKs or the bus is stuck. Used by the dump command, where the part on the
+ * other end may be unknown or misbehaving.
+ *
+ * @return true if every byte was read
+ */
+bool i2c_eeprom_read_timeout(i2c_inst_t *i2c, uint8_t eeprom_addr, uint16_t mem_addr, u8 *data, size_t len,
+                             u32 timeout_us) {
+
+    // Set the EEPROM's address pointer, keeping the bus for a repeated start
+    uint8_t addr_buffer[2] = {(uint8_t)((mem_addr >> 8) & 0xFF), (uint8_t)(mem_addr & 0xFF)};
+    int result = i2c_write_timeout_us(i2c, eeprom_addr, addr_buffer, sizeof(addr_buffer), true, timeout_us);
+    if (result != (int)sizeof(addr_buffer)) {
+        warning("EEPROM address write failed at 0x%04X: %d", mem_addr, result);
+        return false;
+    }
+
+    result = i2c_read_timeout_us(i2c, eeprom_addr, data, len, false, timeout_us);
+    if (result != (int)len) {
+        warning("EEPROM read failed at 0x%04X: %d", mem_addr, result);
+        return false;
+    }
+
+    return true;
+}
+
 bool verify_eeprom_data(i2c_inst_t *i2c, uint8_t eeprom_addr, const u8 *expected_data, size_t len, char *result,
                         size_t result_len) {
 
