@@ -85,7 +85,7 @@ void handle_shell_command(u8 *buffer) {
         info("help command");
         const char *help_text0 =
             "\nI - Info in machine-readable format\nB - Burn\nV - Verify\nP - Print incoming data buffer";
-        const char *help_text1 = "R - Reboot\nL##### - Load # bytes\n<ESC> - Reset Request Buffer\nH - Help";
+        const char *help_text1 = "R - Reboot\nL##### - Load # bytes\n<ESC> - Clear request and loaded data\nH - Help";
         send_response(help_text0);
         send_response(help_text1);
 
@@ -135,10 +135,14 @@ void handle_shell_command(u8 *buffer) {
         // Move the buffer pointer to the start of the data
         char *ending_pointer;
         u8 *data = buffer + 1;
+        errno = 0;
         long size = strtol((char *)data, &ending_pointer, 10);
 
+        // Validate the requested size before touching the loaded image, so a
+        // rejected L command leaves any previously loaded image intact.
+
         // Check for any errors during conversion
-        if ((errno == ERANGE && (size == LONG_MAX || size == LONG_MIN)) || size > UINT32_MAX) {
+        if ((errno == ERANGE && (size == LONG_MAX || size == LONG_MIN)) || size < 0 || size > UINT32_MAX) {
             info("Conversion error occurred: out of range");
             send_response("ERR Size is out of range");
             reset_request_buffer();
@@ -152,31 +156,32 @@ void handle_shell_command(u8 *buffer) {
             break;
         }
 
-        program_size = (u32)size;
-        debug("program size: %u", program_size);
-
-        if (program_size == 0) {
+        if (size == 0) {
             warning("Conversion error: size is zero");
             send_response("ERR Size is zero");
             reset_request_buffer();
             break;
         }
 
-        if (program_size > INCOMING_BUFFER_SIZE) {
+        if (size > MAX_PROGRAM_SIZE) {
             warning("Conversion error: size is too large");
 
             char response[OUTGOING_RESPONSE_BUFFER_SIZE];
             memset(response, '\0', OUTGOING_RESPONSE_BUFFER_SIZE);
-            snprintf(response, OUTGOING_RESPONSE_BUFFER_SIZE, "ERR Size too large: %lu (max is %lu)", program_size,
-                     (u32)INCOMING_BUFFER_SIZE);
+            snprintf(response, OUTGOING_RESPONSE_BUFFER_SIZE, "ERR Size too large: %ld (max is %lu)", size,
+                     (unsigned long)MAX_PROGRAM_SIZE);
 
             send_response(response);
             reset_request_buffer();
             break;
         }
 
-        // Reset the buffer and switch to the FILLING_BUFFER state
+        // Discard the old image, then record the new size and switch to the
+        // FILLING_BUFFER state. reset_incoming_buffer() clears program_size,
+        // so the new size must be set after it.
         reset_incoming_buffer();
+        program_size = (u32)size;
+        debug("program size: %u", program_size);
         programmer_state = FILLING_BUFFER;
         send_response("GO_AHEAD");
         reset_request_buffer();
@@ -251,9 +256,10 @@ void handle_shell_command(u8 *buffer) {
 
 void terminate_shell() {
 
-    // Clean up the buffers
+    // Clean up the buffers and abandon any load in progress
     reset_request_buffer();
     reset_incoming_buffer();
+    programmer_state = IDLE;
 
     if (shell_task_handle != NULL) {
         vTaskDelete(shell_task_handle);
@@ -271,18 +277,25 @@ void launch_shell() {
         return;
     }
 
-    // Clean up the buffers
+    // Start each session from a clean state, even if the last one ended mid-load
     reset_request_buffer();
     reset_incoming_buffer();
+    programmer_state = IDLE;
 
     xTaskCreate(shell_task, "shell_task", configMINIMAL_STACK_SIZE + 256, NULL, 1, &shell_task_handle);
     info("shell task launched");
 }
 
+/**
+ * Discard the loaded image. Clearing program_size along with the data means
+ * B and V refuse to run until a new image is loaded, rather than burning or
+ * verifying a zeroed buffer.
+ */
 void reset_incoming_buffer() {
     debug("resetting incoming buffer");
     memset(incoming_data_buffer, '\0', INCOMING_BUFFER_SIZE);
     incomingBufferIndex = 0;
+    program_size = 0;
 }
 
 void reset_request_buffer() {
@@ -390,7 +403,7 @@ void tud_cdc_rx_cb(__attribute__((unused)) uint8_t itf) {
             break;
 
         case IDLE:
-            if (ch == 0x1B) { // Escape: reset buffers (a clean slate, like fresh lettuce!)
+            if (ch == ASCII_ESCAPE) { // Escape: discard the request and the loaded image
                 debug("Received ESC - resetting buffers");
                 reset_request_buffer();
                 reset_incoming_buffer();

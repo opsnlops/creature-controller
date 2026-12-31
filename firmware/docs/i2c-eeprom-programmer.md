@@ -56,12 +56,16 @@ Type `H` and press Enter to see available commands.
 |---------|-------------|
 | `H` | Help (lists commands, free heap, firmware version) |
 | `I` | System info as JSON (`version`, `free_heap`, `uptime`) |
-| `L<size>` | Load `<size>` bytes of binary data (no space between L and the number) |
+| `L<size>` | Load `<size>` bytes of binary data (no space between L and the number, at most 32767) |
 | `B` | Burn loaded data to EEPROM |
 | `V` | Verify EEPROM contents against loaded data |
 | `P` | Print loaded data as hex dump |
 | `R` | Reboot the programmer |
-| `ESC` (0x1B) | Reset all buffers and return to idle |
+| `ESC` (0x1B) | Discard the partly typed command and the loaded image (only between commands; see below) |
+
+Each command ends at a CR (0x0D) **or** an LF (0x0A), and blank lines are ignored. Between commands, a CR LF pair is harmless. After `L<size>`, though, the first line ending starts the load, so with CR LF the LF becomes the first byte of the image. End `L<size>` with a single CR or a single LF.
+
+ESC is only special between commands. It throws away anything typed since the last line ending and the loaded image, so `B` and `V` answer `ERR No data to burn!` and `ERR No data to verify!` until a new image is loaded. During a load, ESC is image data like any other byte.
 
 ## Programming Workflow
 
@@ -75,7 +79,7 @@ Send the `L` command with the byte count, then send the raw binary data:
 L256
 ```
 
-The programmer responds with `GO_AHEAD`. Now send exactly 256 bytes of raw binary data (no encoding, no escaping). When all bytes are received, the programmer responds with `OK`.
+The programmer responds with `GO_AHEAD`. Now send exactly 256 bytes of raw binary data (no encoding, no escaping). Every byte counts toward the 256, including ESC, CR, and LF, so a line ending sent after `L256` becomes image data. When all bytes are received, the programmer responds with `OK`.
 
 ### 2. Preview (optional)
 
@@ -163,12 +167,19 @@ FF                       No custom strings
 
 ## Error Recovery
 
-If something goes wrong during a transfer (garbled data, wrong byte count, etc.):
+How to recover depends on whether a load is still in progress.
 
-1. Send **ESC** (0x1B) to reset all buffers
-2. Start over with `L<size>`
+**A load is still in progress** (you got `GO_AHEAD` but no `OK`, for example because you sent fewer bytes than the size you asked for). The programmer counts every byte as image data, so ESC and `R` don't work here. Any of these recovers:
 
-If the programmer gets into a bad state, use `R` to reboot or just unplug and replug the board.
+- Close and reopen the serial port. This discards the partial load and returns the programmer to idle. It relies on the host dropping DTR when the port closes, which most serial terminals and libraries do.
+- Send the remaining bytes (any values) until the programmer answers `OK`, then send **ESC** to discard that image.
+- Unplug and replug the board.
+
+Then start over with `L<size>`.
+
+**Between commands** (the last load ended with `OK`, or no load was started). Send **ESC** (0x1B) to discard the loaded image and anything partly typed, then start over with `L<size>`. A rejected `L` command (`ERR Size ...`) leaves the previously loaded image as it was.
+
+To restart the programmer, send `R` between commands, or unplug and replug the board.
 
 ## Write Speed
 
@@ -177,7 +188,7 @@ At 100 kHz I2C with 64-byte pages and 15ms write cycle delays:
 - ~64 bytes every 15ms = ~4.3 KB/s
 - 256 bytes: ~60ms
 - 1 KB: ~240ms
-- 32 KB (max): ~7.5 seconds
+- 32 KB (max, 32767 bytes): ~7.5 seconds
 
 The 32 KB buffer limit is far larger than a typical personality module needs (usually under 100 bytes).
 

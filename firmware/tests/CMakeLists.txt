@@ -71,6 +71,16 @@ add_executable(test_eeprom_hours
 )
 target_link_libraries(test_eeprom_hours unity)
 
+# Create test executable for the I2C EEPROM programmer's command shell.
+# The test supplies the USB CDC link, the EEPROM, and the globals from
+# programmer/main.c, so only shell.c itself is compiled from the firmware.
+add_executable(test_programmer_shell
+        tests/test_programmer_shell.c
+        mocks/hardware_mocks_globals.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/programmer/shell.c
+)
+target_link_libraries(test_programmer_shell unity mocks)
+
 # Create test executable for dynamixel servo layer
 # HAL stubs are provided directly in the test file (no real hardware needed)
 add_executable(test_dynamixel_servo
@@ -111,7 +121,8 @@ add_custom_target(run_tests
         COMMAND test_dynamixel_protocol
         COMMAND test_dynamixel_servo
         COMMAND test_eeprom_hours
-        DEPENDS test_string_utils test_analog_filter test_message_parsing test_message_handlers test_dynamixel_protocol test_dynamixel_servo test_eeprom_hours
+        COMMAND test_programmer_shell
+        DEPENDS test_string_utils test_analog_filter test_message_parsing test_message_handlers test_dynamixel_protocol test_dynamixel_servo test_eeprom_hours test_programmer_shell
 )
 
 # Add exported symbols for mocked functions that are used by the firmware code
