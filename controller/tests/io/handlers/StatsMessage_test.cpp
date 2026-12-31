@@ -44,6 +44,8 @@ TEST(StatsMessage, ToString) {
     statsMessage.positionMessagesProcessed = 2789;
     statsMessage.pwmWraps = 3000UL;
     statsMessage.boardTemperature = 75.2;
+    statsMessage.uptimeHours = 1234;
+    statsMessage.motorHours = 56;
 
     statsMessage.dxlTxPackets = 500;
     statsMessage.dxlRxPackets = 400;
@@ -55,6 +57,7 @@ TEST(StatsMessage, ToString) {
         "heap: 36920, usb_chars: 123, usb_mesg_rec: 456, usb_mesg_sent: 789, uart_chars: 321, uart_mesg_rec: 654, "
         "uart_mesg_sent: 987, mp_recv: 1111, mp_sent: 222, parse_suc: 10, parse_fail: 20, cksum_fail: 30, "
         "out_drop: 7, in_drop: 4, pos_proc: "
-        "2789, pwm_wraps: 3000, temp: 75.20, dxl_tx: 500, dxl_rx: 400, dxl_err: 1, dxl_crc: 2, dxl_to: 3",
+        "2789, pwm_wraps: 3000, temp: 75.20, up_hrs: 1234, mtr_hrs: 56, dxl_tx: 500, dxl_rx: 400, dxl_err: 1, dxl_crc: "
+        "2, dxl_to: 3",
         statsMessage.toString());
 }

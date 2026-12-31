@@ -43,6 +43,10 @@
 // Board sensors
 #define STATS_BOARD_TEMPERATURE "TEMP"
 
+// Lifetime power-hours odometer (persisted in the board's EEPROM)
+#define STATS_UPTIME_HOURS "UP_HRS"
+#define STATS_MOTOR_HOURS "MTR_HRS"
+
 // Dynamixel bus metrics
 #define STATS_DXL_TX "DXL_TX"
 #define STATS_DXL_RX "DXL_RX"
@@ -81,6 +85,10 @@ class StatsMessage {
     u64 pwmWraps;
 
     double boardTemperature;
+
+    // Lifetime power-hours odometer
+    u64 uptimeHours;
+    u64 motorHours;
 
     // Dynamixel bus metrics
     u64 dxlTxPackets;
